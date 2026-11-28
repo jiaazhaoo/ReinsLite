@@ -23,7 +23,8 @@ merge_author = "readymap <readymap@users.noreply.github.com>"
 merge_message = "short"
 history_forbid = ["reins"]
 # the project's word police first: a change that brings a forbidden word into a field name is refused (2026-11-16)
-gate = "python3 /env/code/standards/vocab/check.py diff && python3 -m unittest discover -s qa/tests && python3 -m pytest -q qa/review/tests"
+# the Go rewrite (user 2026-11-28: 开始全部重构用go): qa/go is built, vetted and tested too once it exists
+gate = "python3 /env/code/standards/vocab/check.py diff && python3 -m unittest discover -s qa/tests && python3 -m pytest -q qa/review/tests && { [ ! -d qa/go ] || (cd qa/go && go vet ./... && go test ./...); }"
 
 [run]
 work_dirs = ["/data/lab/projects/qa-cloud/runs/{batch}"]
@@ -44,6 +45,10 @@ files = ["qa/worker/*", "qa/worker/src/*"]
 [modules.qa_agent]
 about = "the data host side: poll the site, check a job's cases, open its reins batch, fill gaps, render and upload"
 files = ["qa/agent/*", "qa/agent/systemd/*"]
+
+[modules.qa_go]
+about = "the Go rewrite of ReadyMap (user 2026-11-28): review server first, then the gate and the agent; checked against the Python one request by request"
+files = ["qa/go/*"]
 
 [modules.qa_deploy]
 about = "server setup, release script, systemd units, docs, project settings, tests"
