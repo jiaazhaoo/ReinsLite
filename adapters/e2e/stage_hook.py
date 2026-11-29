@@ -195,9 +195,15 @@ def outcomes(stage: str, W: Path) -> list[tuple[str, str, str]]:
                 out.append((c, "skipped", "no address")); continue
             if stage == "georef":
                 miss = [p for p in need if (c, p["cls"]) not in georef_rows]
-                unread = [p for p in need if (c, p["cls"]) not in georef_off and (
+                # e2e reads the local road names (read_vlm.json) for every plan only with GEOREF_READ_VLM=all; by
+                # default (since e2e d196059, 2026-11-29) only for the second pass's plans: then a plan without
+                # them is not missing anything (Sheffield sheffield-wp3-pilot-20261129-17: 202 of 250 marked failed)
+                need_vlm = os.environ.get("GEOREF_READ_VLM", "pass2") == "all"
+                # a plan the second pass put in (plans.json 'pass2', a crop not sent before) is read in that pass,
+                # not by steps 6-8 (-15: the 18 'failed' of that run were these)
+                unread = [p for p in need if (c, p["cls"]) not in georef_off and not p.get("pass2") and (
                           p["image"] not in keys or not (G / "ocr" / f"{keys[p['image']]}.json").exists()
-                          or keys[p["image"]] not in vlm_read or "plan:" + keys[p["image"]] not in scale)]
+                          or (need_vlm and keys[p["image"]] not in vlm_read) or "plan:" + keys[p["image"]] not in scale)]
                 out.append((c, "failed", f"no georef row for {len(miss)} plan_image(s)") if miss else
                            (c, "failed", f"no OCR / scale / road names of its own for {len(unread)} plan_image(s)") if unread
                            else (c, "done", ""))
