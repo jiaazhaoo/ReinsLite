@@ -187,6 +187,22 @@ class MatchAdmission(Base):
         self.assertGreaterEqual(rows[1]["granted"], rows[0]["released"][:19])
 
 
+    def test_held_process_continues_when_batch_marked_done(self):
+        """#87: a batch marked done while its run still works (the pipeline's stage hook reported the stage's end, the
+        same command went on into the next stage) must not leave a held process stopped for ever."""
+        from reins import state
+        a = self.open()
+        step = "python3 -c 'import time; time.sleep(1.5)  # judge_marker'"
+        (self.tmp / "run.sh").write_text(f"{step} &\n{step} &\nwait\n")
+        runner.start(self.con, a, "work", ["sh", str(self.tmp / "run.sh")], self.tmp, retries=0)
+        self.assertTrue(self.wait(lambda: any(r["state"] == "waiting" and r["pid"] for r in self.claims("judge"))))
+        with self.con:
+            state.no_per_case(self.con, a, "test")
+            state.stage_to(self.con, a, "work", "done", "test: stage end reported early")
+            state.batch_to(self.con, a, "done", "test: counted done early")
+        self.assertTrue(self.wait(lambda: len(self.claims("judge")) == 2 and
+                                  all(r["state"] == "released" for r in self.claims("judge"))))
+
 class Kill(Base):
     def test_killed_command_pauses_without_retry(self):
         a = self.open()

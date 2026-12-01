@@ -798,8 +798,10 @@ class Monitor(threading.Thread):
                     _waiting_notice(con, self.batch, r["name"], f"pid {p} held: {why}")
                 break
         status = con.execute("SELECT status FROM batch WHERE batch_id=?", (self.batch,)).fetchone()
-        if status and status[0] != "running":                            # paused by a person or for a kill: leave it
+        if status and status[0] == "paused":                             # paused by a person or for a kill: leave it
             return
+        # any other status (a batch marked done while its run still works, #87): a held process that lives is the
+        # broker's to continue, or it waits stopped for ever
         for p in sorted(self.held, key=lambda p: self.claims.get(p, 0)):
             ok, _ = try_grant(con, self.claims[p])
             _signal(_subtree(pids, p), signal.SIGCONT if ok else signal.SIGSTOP)   # re-stop after a ctl resume
