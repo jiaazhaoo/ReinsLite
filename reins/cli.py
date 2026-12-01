@@ -259,6 +259,11 @@ def build_parser() -> argparse.ArgumentParser:
                                     "tokens_in,tokens_out,amount,priced,note)")
     x.add_argument("file", type=Path); x.add_argument("--project"); x.add_argument("--source", required=True,
                                                                                   help="how the rows were made")
+    x = s.add_parser("pull", help="read provider bills (RunPod, AWS, Cloudflare; [bills] in config.toml) into spend_import,"
+                                  " replacing what an earlier pull wrote for each day")
+    x.add_argument("--provider", action="append", choices=["runpod", "aws", "cloudflare"])
+    x.add_argument("--since", help="first day YYYY-MM-DD (default: [bills] days before today)")
+    x.add_argument("--until", help="day after the last one (default: today, UTC)")
     x = s.add_parser("all", help="everything spent: ledger + imported history, reconciled with provider usage")
     x.add_argument("--json", action="store_true")
     g = sub.add_parser("gateway").add_subparsers(dest="sub", required=True)
@@ -715,6 +720,16 @@ def main(argv: list[str] | None = None) -> int:
             elif args.sub == "import":
                 r = spend.import_history(con, args.file, _project(args, cfg), args.source)
                 print(f"imported {r['rows']} rows, ${r['usd']:.2f} (import {r['import_id']})")
+            elif args.sub == "pull":
+                from . import bills
+                bad = 0
+                for r in bills.pull(con, args.provider, args.since, args.until):
+                    if r["error"]:
+                        bad += 1; print(f"{r['provider']:<11} FAILED {r['error']}")
+                    else:
+                        print(f"{r['provider']:<11} {r['days']} days, {r['rows']} rows, ${r['usd']:.2f}"
+                              + (f"  (left to another import: {', '.join(r['skipped'])})" if r["skipped"] else ""))
+                return 1 if bad else 0
             elif args.sub == "all":
                 a = spend.all_time(con)
                 if args.json:
