@@ -24,6 +24,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import os
+import time
 import subprocess
 import tempfile
 from pathlib import Path
@@ -206,9 +207,43 @@ def module_gates(cfg: dict, module: str, changed: list[str]) -> list[tuple[str, 
     return out
 
 
+def _gate_claim(con, version: str, rule: dict, wait_h: float) -> int:
+    """A gate's resource claim (no batch: batch_id 'dev:<version>', no batch events), granted when the budget has room;
+    waits up to wait_h hours, then the gate is not run."""
+    from . import resources
+    cid = resources.request(con, f"dev:{version}", "gate", rule, owner_pid=os.getpid())
+    t0, told = time.time(), False
+    try:
+        while True:
+            ok, why_not = resources.try_grant(con, cid)
+            if ok:
+                return cid
+            if not told:
+                print(f"reins: {rule['name']} of {version} waits for resources: {why_not} (claim #{cid})", flush=True)
+                told = True
+            if time.time() - t0 > wait_h * 3600:
+                raise ReinsError(f"{rule['name']}: resources not granted within {wait_h:g} h ({why_not}); not merged")
+            time.sleep(resources.config()["resources"]["poll_s"] * 2)
+    except BaseException:
+        resources.release(con, cid, "gate gave up waiting")
+        raise
+
+
 def _run_gate(con, version: str, wt: Path, gate_cmd: str, skip_tier: str | None, why: str | None,
-              module: str | None = None, bench: str | None = None) -> str:
-    """Run one gate command in the candidate's worktree; record its JSON result; raise when it is red."""
+              module: str | None = None, bench: str | None = None, need: dict | None = None) -> str:
+    """Run one gate command in the candidate's worktree; record its JSON result; raise when it is red. A gate that
+    declares mem_gb / gpu_gb (need) runs under a resource claim, so the broker grants no batch the GPU on top of it
+    and the watchdog never has to kill it (#88: the plan_crop gate was killed at 94% GPU)."""
+    need = need or {}
+    if need.get("gpu_gb") or need.get("mem_gb"):
+        from . import resources
+        rule = {"name": f"gate:{module or 'project'}", "stage": None, "match": None, "tags": [],
+                "mem_gb": float(need.get("mem_gb") or 0.0), "gpu_gb": float(need.get("gpu_gb") or 0.0)}
+        cid = _gate_claim(con, version, rule, float(need.get("wait_h") or 3.0))
+        try:
+            return _run_gate(con, version, wt, gate_cmd, skip_tier, why, module, bench)
+        finally:
+            resources.release(con, cid, "gate ended")
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, prefix="reins-gate-") as tf:
         out = tf.name
     env = {**os.environ, "REINS_GATE_OUT": out, "REINS_VERSION": version}
@@ -283,7 +318,7 @@ def finish(con, version: str, skip_tier: str | None = None, why: str | None = No
         # the module's gate is responsible for its downstream (re-run only the cases whose outputs changed). The
         # end-to-end [dev].gate / upstream pipeline tier is then not forced: it belongs to a release, not every change.
         modules.note(con, version, "finish", f"changed {len(changed)} files; module gates {', '.join(m for m, _ in gated)}")
-        parts = [_run_gate(con, version, wt, g["cmd"], skip_tier, why, module=m, bench=g.get("benchmark"))
+        parts = [_run_gate(con, version, wt, g["cmd"], skip_tier, why, module=m, bench=g.get("benchmark"), need=g)
                  for m, g in gated]
         evidence = "; ".join(parts)
     else:
@@ -296,7 +331,8 @@ def finish(con, version: str, skip_tier: str | None = None, why: str | None = No
                 gate_cmd = up["gate"]                         # upstream changes need the upstream gate
         modules.note(con, version, "finish", f"changed {len(changed)} files; upstream {up_hit[:6] or 'none'}; gate {gate_cmd}")
         if gate_cmd:
-            evidence = _run_gate(con, version, wt, gate_cmd, skip_tier, why)
+            need = up if gate_cmd == up.get("gate") else (cfg.get("dev") or {})   # [dev.upstream] / [dev] mem_gb, gpu_gb
+            evidence = _run_gate(con, version, wt, gate_cmd, skip_tier, why, need=need)
         else:
             evidence = "no gate configured in reins.toml [dev].gate"
     if (cfg.get("dev") or {}).get("merge_message") == "short":

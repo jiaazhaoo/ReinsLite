@@ -248,6 +248,8 @@ def fits(granted: list, need: dict, cap: dict) -> tuple[bool, str]:
 # ---------------------------------------------------------------- the ledger
 
 def _batch_event(con, batch: str, event: str, detail: str) -> None:
+    if batch.startswith("dev:"):                                        # a merge gate's claim (dev.py): no batch to tell
+        return
     con.execute("INSERT INTO batch_event (at, batch_id, event, detail, session) VALUES (?,?,?,?,?)",
                 (now(), batch, event, detail, session()))
 
