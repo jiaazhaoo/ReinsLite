@@ -14,8 +14,8 @@ read with a read-only credential named in $REINS_HOME/config.toml:
     cloudflare_token = "/path/to/token"  # Cloudflare API token with Billing Read
 
 A pull writes one spend_import_file per provider and day (source "pull:<provider>"); pulling that day again removes
-those rows first, so a corrected bill replaces the old figure instead of adding to it. A day some other import already
-covers for that provider (a hand import of older history) is left alone. Amounts are what the provider reports
+those rows first, so a corrected bill replaces the old figure instead of adding to it. A kind of charge (pods, volumes, ...)
+some other import already holds for that provider and day (a hand import of older history) is left to it. Amounts are what the provider reports
 (priced = provider). RunPod pods are linked to the batch whose records name the pod, when one does.
 """
 from __future__ import annotations
@@ -144,9 +144,10 @@ def link_pod(con, pod: str, day: str) -> tuple[str, str]:
 
 
 # ------------------------------------------------------------------ write: replace one provider-day
-def _covered_elsewhere(con, provider: str) -> set[str]:
-    return {r[0] for r in con.execute(
-        "SELECT DISTINCT i.day FROM spend_import i JOIN spend_import_file f USING (import_id) "
+def _covered_elsewhere(con, provider: str) -> set[tuple[str, str]]:
+    """(day, kind of charge) pairs another import holds: a hand import of pods leaves that day's storage to the pull."""
+    return {(r[0], r[1]) for r in con.execute(
+        "SELECT DISTINCT i.day, i.model FROM spend_import i JOIN spend_import_file f USING (import_id) "
         "WHERE i.provider=? AND i.day IS NOT NULL AND f.source NOT LIKE 'pull:%'", (provider,))}
 
 
@@ -205,10 +206,10 @@ def pull(con, providers: list[str] | None = None, since: str | None = None, unti
                     r["batch"], r["note"] = link_pod(con, r["pod"], r["day"])
         covered = _covered_elsewhere(con, p)
         for day in _days(lo, hi):
-            if day in covered:
-                res["skipped"].append(day)
-                continue
-            got = [r for r in rows if r["day"] == day]
+            kinds = {k for d, k in covered if d == day}
+            got = [r for r in rows if r["day"] == day and r["model"] not in kinds]
+            if kinds:
+                res["skipped"].append(f"{day} ({', '.join(sorted(kinds))})")
             res["usd"] += replace_day(con, p, day, got, s["project"])
             res["days"] += 1
             res["rows"] += len(got)

@@ -77,8 +77,11 @@ class Bills(unittest.TestCase):
         rows = {"runpod": [{"day": "2026-11-29", "model": "pod", "purpose": "GPU pod a", "amount": 8.0, "pod": "a"},
                            {"day": "2026-11-30", "model": "pod", "purpose": "GPU pod b", "amount": 1.0, "pod": "b"}]}
         r = bills.pull(self.con, ["runpod"], "2026-11-29", "2026-12-01", fetch=fake(rows))
-        self.assertEqual(r[0]["skipped"], ["2026-11-29"])
+        self.assertEqual(r[0]["skipped"], ["2026-11-29 (pod)"])
         self.assertEqual(self.usd("runpod"), 9.0)                    # not 17
+        rows["runpod"].append({"day": "2026-11-29", "model": "network-volume", "purpose": "network volume v", "amount": 0.5})
+        bills.pull(self.con, ["runpod"], "2026-11-29", "2026-12-01", fetch=fake(rows))
+        self.assertEqual(self.usd("runpod"), 9.5)                    # that day's storage is still pulled
 
     def test_failure_isolated(self):
         rows = {"aws": RuntimeError("no network"),
