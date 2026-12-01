@@ -24,7 +24,7 @@ merge_message = "short"
 history_forbid = ["reins"]
 # the project's word police first: a change that brings a forbidden word into a field name is refused (2026-11-16)
 # the Go rewrite (user 2026-11-28: 开始全部重构用go): qa/go is built, vetted and tested too once it exists
-gate = "python3 /env/code/standards/vocab/check.py diff && python3 -m unittest discover -s qa/tests && python3 -m pytest -q qa/review/tests && { [ ! -d qa/go ] || (cd qa/go && go vet ./... && go test ./...); }"
+gate = "python3 /env/code/standards/vocab/check.py diff && python3 -m unittest discover -s qa/tests && python3 -m pytest -q qa/review/tests && { [ ! -d qa/inbox/tests ] || python3 -m pytest -q qa/inbox/tests; } && { [ ! -d qa/go ] || (cd qa/go && go vet ./... && go test ./...); }"
 
 [run]
 work_dirs = ["/data/lab/projects/qa-cloud/runs/{batch}"]
