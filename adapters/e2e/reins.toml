@@ -46,6 +46,10 @@ blocked_tools = ["tools/dev/dev.py"]
 files = ["e2e_plan_extract/s1_inputs/*", "e2e_plan_extract/s2_extract/*", "e2e_plan_extract/s3_georef/*",
          "e2e_plan_extract/s3_trace/*", "e2e_plan_extract/resumable.py", "tools/run_local_qa.sh"]
 gate = "python3 $REINS_ADAPTER/gate.py python3 benchmark/qa359/gate.py --tier pipeline"
+# the gate runs under a resource claim (#88, 2026-12-01): the broker grants no batch the GPU on top of it
+gpu_gb = 12.0
+mem_gb = 16.0
+wait_h = 6
 
 [run]
 # where a batch may work (/data/README.md, user 2026-10-22): reins batch open --work-dir /data/<council>/runs/{batch}
@@ -271,6 +275,10 @@ tools = ["stage_a_launcher", "page_gate", "panel_crop", "model_io", "vlm_cache",
 # 硬指标：两个位置选对数、至少一张对的 case 数、真值页上完整框住数 / 切坏数、用户规则不新增失败。
 cmd = "python3 $REINS_ADAPTER/gate.py MALLOC_ARENA_MAX=2 /env/venv/yolo/bin/python benchmark/s2_crops/module_gate.py"
 benchmark = "bench-plan-crops"
+# the local model ~9.5 GB: held as a resource claim while the gate runs (#88, 2026-12-01: the watchdog killed this gate
+# at 94% GPU when the broker granted a production georef on top of it)
+gpu_gb = 10.0
+mem_gb = 8.0
 
 [modules.georef]
 about = "把图纸放到地图上：读路名、比例、门牌号，配准到 EPSG:27700（第 6-10 步）"

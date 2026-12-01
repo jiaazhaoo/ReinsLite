@@ -274,3 +274,34 @@ class Detached(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GateClaim(Base):
+    """#88: a module gate that declares gpu_gb / mem_gb runs under a claim, so no batch is granted the GPU on top of it."""
+
+    def test_gate_holds_a_claim_while_it_runs_and_releases_it(self):
+        from reins import dev
+        seen = []
+        real = dev._run_gate
+        out = self.tmp / "probe.txt"
+        cmd = f"python3 -c \"import sqlite3,sys; c=sqlite3.connect('{self.tmp}/reins.db'); " \
+              f"print(c.execute(\\\"SELECT state, gpu_gb FROM resource_claim WHERE batch_id='dev:v1'\\\").fetchall())\" > {out}"
+        ev = real(self.con, "v1", self.tmp, cmd, None, None, module="m", need={"gpu_gb": 6, "mem_gb": 2})
+        self.assertIn("exit 0", ev)
+        self.assertIn("('granted', 6.0)", out.read_text())                      # granted while the gate ran
+        rows = self.con.execute("SELECT state FROM resource_claim WHERE batch_id='dev:v1'").fetchall()
+        self.assertEqual([r[0] for r in rows], ["released"])
+        # a batch asking for the GPU while a gate holds it waits
+        cid = resources.request(self.con, "dev:v2", "gate", rule("gate:m", gpu=6))
+        self.assertTrue(resources.try_grant(self.con, cid)[0])
+        b = self.running()
+        other = resources.request(self.con, b, "work", rule("georef", gpu=4))
+        ok, why = resources.try_grant(self.con, other)
+        self.assertFalse(ok, why)
+        resources.release(self.con, cid, "test")
+        self.assertTrue(resources.try_grant(self.con, other)[0])
+
+    def test_gate_without_need_takes_no_claim(self):
+        from reins import dev
+        dev._run_gate(self.con, "v3", self.tmp, "true", None, None, module="m", need={"cmd": "true"})
+        self.assertEqual(self.con.execute("SELECT COUNT(*) FROM resource_claim").fetchone()[0], 0)
