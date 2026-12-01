@@ -46,6 +46,10 @@ files = ["qa/worker/*", "qa/worker/src/*"]
 about = "the data host side: poll the site, check a job's cases, open its reins batch, fill gaps, render and upload"
 files = ["qa/agent/*", "qa/agent/systemd/*"]
 
+[modules.qa_inbox]
+about = "the controller on the database server: reads uploaded packs from the inbox, checks them (qa/docs/PACK.md R01-R09), loads them into qa.case_run / ledger.pool1_row / ingest and their images into R2, writes _loaded.json / _rejected.json back"
+files = ["qa/inbox/*", "qa/inbox/tests/*", "qa/docs/PACK.md"]
+
 [modules.qa_go]
 about = "the Go rewrite of ReadyMap (user 2026-11-28): review server first, then the gate and the agent; checked against the Python one request by request"
 files = ["qa/go/*"]
