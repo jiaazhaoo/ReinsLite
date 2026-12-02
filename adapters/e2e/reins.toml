@@ -273,10 +273,15 @@ tools = ["stage_a_launcher", "page_gate", "panel_crop", "model_io", "vlm_cache",
 # 挑图模块自己的门禁（2026-10-19，ReinsLite 分模块门禁）：在 bench-plan-crops（99 个回归 case：两个位置、用户规则、裁图真值）
 # 和 bench-plan-boxes（用户标的 294 页 + 9 个 council 398 页）上打分；本地模型、有缓存、不花钱，约 30 分钟，要 GPU 空闲。
 # 硬指标：两个位置选对数、至少一张对的 case 数、真值页上完整框住数 / 切坏数、用户规则不新增失败。
-cmd = "python3 $REINS_ADAPTER/gate.py MALLOC_ARENA_MAX=2 /env/venv/yolo/bin/python benchmark/s2_crops/module_gate.py"
+# v2 (2026-12-01, user: 先把门禁改成测 YOLO): yolo_gate.py runs the production ExtPlan flow (PLAN_MODE=yolo steps 1-4)
+# and scores it against bench-plan-crops v3's YOLO baseline; module_gate.py (v1) re-ran the retired Qwen crop flow.
+# v2 硬指标不看图的类型（user 2026-12-02: 我无所谓site还是location）：第 1 张对、前 3 张有对的、真值页完整框住 / 切坏、
+# 真值图页被判成文档；两个位置选对数和用户规则只记录
+cmd = "python3 $REINS_ADAPTER/gate.py MALLOC_ARENA_MAX=2 /env/venv/yolo/bin/python benchmark/s2_crops/yolo_gate.py"
 benchmark = "bench-plan-crops"
-# the local model ~9.5 GB: held as a resource claim while the gate runs (#88, 2026-12-01: the watchdog killed this gate
-# at 94% GPU when the broker granted a production georef on top of it)
+# held as a resource claim while the gate runs (#88, 2026-12-01: the watchdog killed the v1 gate at 94% GPU when the
+# broker granted a production georef on top of it); v2: page classes + plan-box YOLO + scorers, the local Qwen only
+# where YOLO finds nothing
 gpu_gb = 10.0
 mem_gb = 8.0
 
