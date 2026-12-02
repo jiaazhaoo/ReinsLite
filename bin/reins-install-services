@@ -11,5 +11,5 @@ for f in "$here"/systemd/reins-*.service "$here"/systemd/reins-*.timer; do
   echo "installed $(basename "$f")"
 done
 systemctl --user daemon-reload
-systemctl --user enable --now reins-gateway reins-watchdog reins-board reins-report.timer
+systemctl --user enable --now reins-gateway reins-watchdog reins-board reins-report.timer reins-bills.timer
 echo "board: http://127.0.0.1:8791   (keep services running after logout: loginctl enable-linger $USER)"

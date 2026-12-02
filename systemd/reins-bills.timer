@@ -1,0 +1,10 @@
+# systemd --user timer: read the provider bills ([bills] in config.toml) once a day
+[Unit]
+Description=pull provider bills into the spend register
+
+[Timer]
+OnCalendar=*-*-* 06:20:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

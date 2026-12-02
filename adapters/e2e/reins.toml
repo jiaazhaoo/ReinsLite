@@ -344,6 +344,10 @@ benchmark = "bench-fme-landmark"
 about = "pool1（用户 2026-11-19：做成独立模块）：空间包交付前的第一轮分池 correct / unsure / error / query。只读别的阶段的输出文件（plans.json、trace_AutoRef.tsv、redraw.csv、noplan_read.json、fme_check.csv 等），按包配置 pool1/councils/<包>.toml 里的有序规则出 lab/result.csv、detail.csv、layers.gpkg 和 xlsx；含输入准备（客户 JSON + 公司库快照 + mapping）和图纸红线圈形状证据；docs/POOL1.md"
 files = ["e2e_plan_extract/pool1/*", "tests/test_pool1_*.py", "docs/POOL1.md"]
 
+[modules.readymap_pack]
+about = "ReadyMapPack：在上传人自己的电脑上把一个 run 打成包（pool1.json、各阶段结果、页面要的图），传进他在收件桶里的文件夹；约定见 readymap qa/docs/PACK.md"
+files = ["e2e_plan_extract/readymap_pack/*", "tests/test_readymap_pack*.py", "docs/READYMAP_PACK.md"]
+
 [modules.intake]
 about = "intake（用户 2026-11-19：e2e 的专门子模块，从本地仓库 /env/code/intake 搬入）：客户给的输入在批次开始前备齐——S3 新清单监视（30 分钟）、每日客户文件登记、case 表和报告、intake 批次（取文件、清单画像、采集规则、映射、账本）；python3 -m e2e_plan_extract.intake；docs/INTAKE.md"
 files = ["e2e_plan_extract/intake/*", "tests/test_intake*.py", "docs/INTAKE.md", "tools/install_intake_timers.sh",
