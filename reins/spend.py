@@ -2,6 +2,8 @@
 forty concurrent calls cannot overshoot the way counting-after-the-fact did ($7 cap -> $7.47)."""
 from __future__ import annotations
 
+import datetime as dt
+
 from . import batches
 from .store import ReinsError, config, now, tx
 
@@ -20,6 +22,45 @@ def price(con, model: str) -> tuple[tuple[float, float], str]:
     row = con.execute("SELECT input_per_m, output_per_m FROM price WHERE model=? ORDER BY since DESC LIMIT 1",
                       (model,)).fetchone()
     return ((row[0], row[1]), "table") if row else (DEFAULT_PRICE, "default")
+
+
+def terms(con, model: str) -> dict | None:
+    """The newest price row of `model` with its billing terms: input_per_m, output_per_m, cached_input_per_m (input
+    tokens the provider served from its own prompt cache; NULL = billed as other input), offpeak ("HH:MM-HH:MM" in
+    UTC, may wrap midnight) and offpeak_factor (the share of the price charged in that window)."""
+    row = con.execute("SELECT input_per_m, output_per_m, cached_input_per_m, offpeak, offpeak_factor FROM price"
+                      " WHERE model=? ORDER BY since DESC LIMIT 1", (model,)).fetchone()
+    return dict(row) if row else None
+
+
+def cached_tokens(usage: dict) -> int:
+    """Input tokens the provider billed at its cache-hit price: DeepSeek reports prompt_cache_hit_tokens, OpenAI-style
+    answers prompt_tokens_details.cached_tokens."""
+    v = usage.get("prompt_cache_hit_tokens")
+    if v is None:
+        v = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
+    return int(v or 0)
+
+
+def in_window(at: str, window: str | None) -> bool:
+    """Is local time `at` (ISO, as now() writes it) inside `window`, "HH:MM-HH:MM" in UTC (may wrap midnight)?"""
+    if not window:
+        return False
+    t = dt.datetime.fromisoformat(at)
+    t = (t if t.tzinfo else t.astimezone()).astimezone(dt.timezone.utc)
+    m = t.hour * 60 + t.minute
+    a, b = ((int(x.split(":")[0]) * 60 + int(x.split(":")[1])) for x in window.split("-"))
+    return a <= m < b if a < b else (m >= a or m < b)
+
+
+def call_cost(t: dict, tokens_in: int, tokens_out: int, cached: int = 0, at: str | None = None) -> float:
+    """USD of one call under price terms `t` (see terms())."""
+    cached = min(cached or 0, tokens_in or 0) if t.get("cached_input_per_m") is not None else 0
+    usd = ((tokens_in or 0) - cached) * t["input_per_m"] / 1e6 + (tokens_out or 0) * t["output_per_m"] / 1e6
+    usd += cached * (t.get("cached_input_per_m") or 0) / 1e6
+    if t.get("offpeak") and in_window(at or now(), t["offpeak"]):
+        usd *= t["offpeak_factor"] if t.get("offpeak_factor") is not None else 1.0
+    return usd
 
 
 def has_price(con, model: str) -> bool:
@@ -64,9 +105,51 @@ def reprice(con, model: str, why: str, batch: str | None = None) -> dict:
     return {"model": model, "batch": batch, "rows": len(rows), "old_usd": round(old, 4), "new_usd": round(new, 4)}
 
 
-def set_price(con, model: str, input_per_m: float, output_per_m: float, source: str = "") -> None:
+def set_price(con, model: str, input_per_m: float, output_per_m: float, source: str = "", *,
+              cached_input_per_m: float | None = None, offpeak: str | None = None,
+              offpeak_factor: float | None = None) -> None:
+    if offpeak is not None:
+        if offpeak_factor is None:
+            raise ReinsError("--offpeak needs --offpeak-factor (the share of the price charged in that window)")
+        in_window(now(), offpeak)                            # refuses a malformed window before it is stored
     with tx(con):
-        con.execute("INSERT OR REPLACE INTO price VALUES (?,?,?,?,?)", (model, input_per_m, output_per_m, now(), source))
+        con.execute("INSERT OR REPLACE INTO price (model, input_per_m, output_per_m, since, source, cached_input_per_m,"
+                    " offpeak, offpeak_factor) VALUES (?,?,?,?,?,?,?,?)",
+                    (model, input_per_m, output_per_m, now(), source, cached_input_per_m, offpeak, offpeak_factor))
+
+
+def reconcile(con, provider: str, start: str, end: str, why: str, apply: bool = False) -> dict:
+    """Scale `provider`'s priced rows in [start, end) so they add up to what its balance really lost in that window.
+    The balance is the truth: consumed = the sum of every fall between consecutive balance samples (a rise is a
+    top-up). For rows booked before the gateway priced as billed (cache hits, off-peak). Without `apply` it only
+    reports. Rows the provider priced itself, cache rows and $0 rows are left alone; old/new kept in spend_reprice."""
+    from .store import session as _session
+    if not why.strip():
+        raise ReinsError("reconciling ledger rows needs --why (the decision)")
+    if end > now()[:len(end)]:
+        raise ReinsError(f"the window must have ended: {end} is not past")
+    bal = [r[0] for r in con.execute("SELECT balance FROM balance_sample WHERE provider=? AND balance IS NOT NULL AND"
+                                     " at>=? AND at<? ORDER BY id", (provider, start, end))]
+    if len(bal) < 2:
+        raise ReinsError(f"no balance history for {provider} between {start} and {end}")
+    consumed = sum(a - b for a, b in zip(bal, bal[1:]) if b < a)
+    rows = con.execute("SELECT id, amount FROM spend WHERE provider=? AND at>=? AND at<? AND amount>0"
+                       " AND priced IN ('table', 'repriced', 'default')", (provider, start, end)).fetchall()
+    old = sum(r["amount"] for r in rows)
+    if not rows or old <= 0:
+        raise ReinsError(f"no priced {provider} rows between {start} and {end}")
+    f = consumed / old
+    out = {"provider": provider, "start": start, "end": end, "rows": len(rows), "booked_usd": round(old, 4),
+           "balance_drop_usd": round(consumed, 4), "factor": round(f, 4), "applied": apply}
+    if apply:
+        with tx(con):
+            for r in rows:
+                con.execute("UPDATE spend SET amount=?, priced='reconciled' WHERE id=?", (r["amount"] * f, r["id"]))
+            con.execute("INSERT INTO spend_reprice (at, model, batch_id, rows, old_usd, new_usd, input_per_m, output_per_m,"
+                        " why, session) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                        (now(), f"{provider}:* {start}..{end} (balance)", None, len(rows), old, consumed, 0, 0, why,
+                         _session()))
+    return out
 
 
 def estimate(con, batch: str, stage: str, model: str) -> float:
@@ -354,16 +437,17 @@ def reserve_remote(con, client: str, batch: str, stage: str, amount: float, prov
 
 def settle(con, reserve_id: int, *, provider: str, model: str, amount: float, priced: str, tokens_in: int | None,
            tokens_out: int | None, cache_hit: bool, request_sha: str, http_status: int | None,
-           module_version: str | None = None) -> None:
+           module_version: str | None = None, tokens_cached: int | None = None) -> None:
     with tx(con):
         r = con.execute("SELECT * FROM spend_reserve WHERE id=?", (reserve_id,)).fetchone()
         if not r or r["state"] != "open":
             raise ReinsError(f"reserve {reserve_id} is not open")
         con.execute("UPDATE spend_reserve SET state='settled' WHERE id=?", (reserve_id,))
         con.execute("INSERT INTO spend (at, batch_id, stage, module_version, provider, model, amount, priced, tokens_in,"
-                    " tokens_out, cache_hit, request_sha, reserve_id, http_status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    " tokens_out, cache_hit, request_sha, reserve_id, http_status, tokens_cached)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (now(), r["batch_id"], r["stage"], module_version, provider, model, amount, priced, tokens_in,
-                     tokens_out, int(cache_hit), request_sha, reserve_id, http_status))
+                     tokens_out, int(cache_hit), request_sha, reserve_id, http_status, tokens_cached))
 
 
 def release(con, reserve_id: int) -> None:

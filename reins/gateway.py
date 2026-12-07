@@ -164,11 +164,17 @@ def tokens_out(usage: dict) -> int | None:
     return out
 
 
-def cost_of(con, model: str, usage: dict) -> tuple[float, str]:
+def cost_of(con, model: str, usage: dict, at: str | None = None) -> tuple[float, str]:
+    """USD of one answer: the provider's own figure when it reports one, else its tokens at the price table's terms
+    (cache-hit input and the off-peak window included, at the time of the call), else the default price."""
     if usage.get("cost") is not None:
         return float(usage["cost"]), "provider"
-    (pi, po), src = spend.price(con, model)
-    return usage.get("prompt_tokens", 0) * pi / 1e6 + (tokens_out(usage) or 0) * po / 1e6, src
+    t = spend.terms(con, model)
+    if t is None:
+        (pi, po), src = spend.price(con, model)
+        return usage.get("prompt_tokens", 0) * pi / 1e6 + (tokens_out(usage) or 0) * po / 1e6, src
+    return spend.call_cost(t, usage.get("prompt_tokens", 0), tokens_out(usage) or 0, spend.cached_tokens(usage),
+                           at), "table"
 
 
 def cap_message(batch: str, e: spend.CapReached) -> str:
@@ -481,7 +487,7 @@ class Handler(BaseHTTPRequestHandler):
         and cache it."""
         u = ans.get("usage") or {}
         kw = dict(provider=spec["ledger"], model=model, amount=amount, priced=priced, tokens_in=u.get("prompt_tokens"),
-                  tokens_out=u.get("completion_tokens"), cache_hit=False, request_sha=sha, http_status=200, module_version=mv)
+                  tokens_out=u.get("completion_tokens"), tokens_cached=spend.cached_tokens(u) or None, cache_hit=False, request_sha=sha, http_status=200, module_version=mv)
         try:
             spend.settle(con, rid, **kw)
         except ReinsError:
@@ -665,7 +671,8 @@ class Handler(BaseHTTPRequestHandler):
             amount, priced = cost_of(con, model, usage) if code == 200 else (0.0, "none")
         spend.settle(con, rid, provider=provider, model=model, amount=amount, priced=priced,
                      tokens_in=usage.get("prompt_tokens"), tokens_out=tokens_out(usage), cache_hit=False,
-                     request_sha=sha, http_status=code, module_version=mv)
+                     request_sha=sha, http_status=code, module_version=mv,
+                     tokens_cached=spend.cached_tokens(usage) or None)
         if priced == "default":
             notify.send(con, f"unpriced:{model}", "action", f"{model}: cost guessed at the default price",
                         f"{provider} reported no cost for {model} and it has no price; booked at "
