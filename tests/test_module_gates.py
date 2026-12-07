@@ -131,6 +131,14 @@ class Finish(Base):
         self.assertIn("gate command exit 0", out["evidence"])
 
 
+class SharedGate(unittest.TestCase):
+    def test_modules_sharing_a_gate_cmd_run_it_once(self):
+        cfg = {"modules": {"a": {"files": ["a/*"], "gate": {"cmd": "G"}},
+                           "b": {"files": ["b/*"], "gate": {"cmd": "G"}},
+                           "c": {"files": ["c/*"], "gate": {"cmd": "H"}}}}
+        got = dev.module_gates(cfg, "b", ["a/x.py", "b/y.py", "c/z.py"])
+        self.assertEqual([m for m, _ in got], ["b", "c"])             # own module first; a's identical gate dropped
+
 class Benchmarks(Base):
     def setUp(self):
         super().setUp()
