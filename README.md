@@ -95,7 +95,7 @@ Light and dark themes, English and Chinese, and a phone layout without sideways 
 | Consecutive failures | After N failed paid calls in a row the stage pauses instead of spending on errors. |
 | Attribution | Every row carries batch, stage, module version, provider and model; balances are polled from each provider. |
 | All-time view | `reins spend all` and the board's Cost page: the gateway ledger plus history imported with `reins spend import` (spend from before the gateway, e.g. rebuilt from caches and run logs), by day, purpose, model and batch, reconciled with each provider's own usage total so unattributed money is visible. |
-| Provider bills | `reins spend pull` (daily timer `reins-bills.timer`): RunPod pods and volumes, AWS Cost Explorer and Cloudflare invoices, read with the read-only credentials named in `[bills]` of config.toml, written per provider and day into `spend_import`; pulling a day again replaces its rows, and a day a hand import covers is left alone. |
+| Provider bills | `reins spend pull` (timer `reins-bills.timer`, every 3 hours, today so far included): RunPod pods and volumes, AWS Cost Explorer and Cloudflare invoices, read with the read-only credentials named in `[bills]` of config.toml, written per provider and day into `spend_import`; pulling a day again replaces its rows, and a day a hand import covers is left alone. |
 
 Providers are presets plus `config.toml` (OpenRouter, DeepSeek, OpenAI, Google Maps; add your own OpenAI-compatible or per-call GET service in a few lines).
 

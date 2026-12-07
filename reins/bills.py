@@ -1,6 +1,6 @@
 """Provider bills pulled into spend_import, one day at a time, replacing what an earlier pull wrote for that day.
 
-    reins spend pull                     # the last [bills] days complete days (default 3), every configured provider
+    reins spend pull                     # today so far + the last [bills] days complete days (default 3), every provider
     reins spend pull --provider runpod --since 2026-11-01 [--until 2026-12-01]
 
 What the gateway does not see is paid somewhere else: GPU pods, cloud servers, the web site. Each provider's own bill is
@@ -8,13 +8,15 @@ read with a read-only credential named in $REINS_HOME/config.toml:
 
     [bills]
     project = "infrastructure"          # spend_import.project of the pulled rows
-    days = 3                             # a plain pull re-reads this many complete days (bills settle late)
+    days = 3                             # a plain pull re-reads this many complete days (bills settle late) and today
     runpod_key = "/path/to/key"          # RunPod API key with Billing Read (+ Pods Read for pod names)
     aws_profile = "name"                 # an AWS CLI profile allowed ce:GetCostAndUsage (one call per pull, $0.01)
+    aws_cli = "/path/to/aws"             # optional; else `aws` on PATH, else ~/.local/bin/aws (a service PATH may lack it)
     cloudflare_token = "/path/to/token"  # Cloudflare API token with Billing Read
 
 A pull writes one spend_import_file per provider and day (source "pull:<provider>"); pulling that day again removes
-those rows first, so a corrected bill replaces the old figure instead of adding to it. A kind of charge (pods, volumes, ...)
+those rows first, so a corrected bill replaces the old figure instead of adding to it. Today is pulled too (the timer runs
+every 3 hours): its figure is what the provider has billed so far and grows until the day is complete. A kind of charge (pods, volumes, ...)
 some other import already holds for that provider and day (a hand import of older history) is left to it. Amounts are what the provider reports
 (priced = provider). RunPod pods are linked to the batch whose records name the pod, when one does.
 """
@@ -22,6 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 import subprocess
 import urllib.parse
 import urllib.request
@@ -82,8 +85,19 @@ def _runpod(s: dict, since: date, until: date) -> list[dict]:
     return rows
 
 
+def aws_cli(s: dict) -> str:
+    """The aws CLI: [bills] aws_cli, else on PATH, else ~/.local/bin/aws (pip --user installs it there; a systemd
+    service PATH usually lacks that folder, which stopped every AWS pull from 2026-12-02 to 12-07)."""
+    if s.get("aws_cli"):
+        return str(Path(s["aws_cli"]).expanduser())
+    found = shutil.which("aws") or next((str(p) for p in (Path.home() / ".local/bin/aws",) if p.is_file()), None)
+    if not found:
+        raise ReinsError("bills aws: no aws CLI on PATH or in ~/.local/bin; set [bills] aws_cli")
+    return found
+
+
 def _aws(s: dict, since: date, until: date) -> list[dict]:
-    cmd = ["aws", "ce", "get-cost-and-usage", "--profile", s["aws_profile"], "--region", "us-east-1",
+    cmd = [aws_cli(s), "ce", "get-cost-and-usage", "--profile", s["aws_profile"], "--region", "us-east-1",
            "--time-period", f"Start={since},End={until}", "--granularity", "DAILY", "--metrics", "UnblendedCost",
            "--group-by", "Type=DIMENSION,Key=SERVICE", "Type=DIMENSION,Key=RECORD_TYPE", "--output", "json"]
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
@@ -180,12 +194,12 @@ def replace_day(con, provider: str, day: str, rows: list[dict], project: str) ->
 
 def pull(con, providers: list[str] | None = None, since: str | None = None, until: str | None = None,
          fetch: dict | None = None) -> list[dict]:
-    """Pull [since, until) (default: the last [bills] days complete UTC days) for each provider; one result per
+    """Pull [since, until) (default: the last [bills] days complete UTC days and today so far) for each provider; one result per
     provider: {provider, days, rows, usd, skipped (days another import covers), error}."""
     s = settings()
     today = datetime.now(timezone.utc).date()
-    hi = date.fromisoformat(until) if until else today
-    lo = date.fromisoformat(since) if since else hi - timedelta(int(s["days"]))
+    hi = date.fromisoformat(until) if until else today + timedelta(1)
+    lo = date.fromisoformat(since) if since else today - timedelta(int(s["days"]))
     if lo >= hi:
         raise ReinsError(f"bills: empty window {lo} .. {hi}")
     fetch = fetch or FETCH

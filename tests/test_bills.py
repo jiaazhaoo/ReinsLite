@@ -106,5 +106,33 @@ class Bills(unittest.TestCase):
         self.assertEqual(bills.configured(), ["runpod", "aws", "cloudflare"])
 
 
+    def test_default_window_includes_today(self):
+        seen = {}
+        def f(s, lo, hi):
+            seen["lo"], seen["hi"] = lo, hi
+            return []
+        bills.pull(self.con, ["runpod"], fetch={"runpod": f})
+        from datetime import datetime, timedelta, timezone
+        today = datetime.now(timezone.utc).date()
+        self.assertEqual(seen["hi"], today + timedelta(1))      # today so far is pulled (timer every 3 hours)
+        self.assertEqual(seen["lo"], today - timedelta(3))      # plus the last [bills] days complete days
+
+    def test_aws_cli_found_outside_path(self):
+        home = self.tmp / "h"
+        (home / ".local/bin").mkdir(parents=True)
+        (home / ".local/bin/aws").write_text("")
+        old = {k: os.environ.get(k) for k in ("HOME", "PATH")}
+        os.environ["HOME"], os.environ["PATH"] = str(home), str(self.tmp / "nothing")
+        try:
+            self.assertEqual(bills.aws_cli({}), str(home / ".local/bin/aws"))
+            self.assertEqual(bills.aws_cli({"aws_cli": "/opt/aws"}), "/opt/aws")
+            (home / ".local/bin/aws").unlink()
+            with self.assertRaises(Exception):
+                bills.aws_cli({})
+        finally:
+            for k, v in old.items():
+                os.environ[k] = v
+
+
 if __name__ == "__main__":
     unittest.main()
