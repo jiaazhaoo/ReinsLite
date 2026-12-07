@@ -26,7 +26,7 @@ push = "origin"                           # reins dev finish / release / the wat
 # reins dev finish runs this in the candidate's worktree; gate.py hands the gate --out $REINS_GATE_OUT. Since 2026-12-07
 # (user: 这个仓库以后就主要负责两件事情，input和pool1) the gate is the repo's own: gate_input_pool1.py here = pytest tests
 # (hard, no failure) + pool1's pool-share check on frozen whole packages (reported; moved cases need the user's look).
-# Until then (decision #42, 2026-10-26) it was bench-judge-hmlr-100 (benchmark/judge_hmlr/gate.py, the AI judges).
+# Until then (decision #42, 2026-10-26) it was bench-judge-hmlr-100 (legacy/benchmark/judge_hmlr/gate.py, the AI judges).
 # The qa359 gate stays for its pipeline tier ([dev.upstream])
 # the project's word police first: a change that brings a forbidden word into a field name is refused (2026-11-16)
 gate = "python3 $REINS_ADAPTER/no_reins.py && python3 /env/code/standards/vocab/check.py diff && python3 $REINS_ADAPTER/gate.py python3 $REINS_ADAPTER/gate_input_pool1.py"
@@ -39,15 +39,15 @@ history_forbid = ["reins"]
 # after reins dev release (in the new release tree): the GitHub release page, its models, smoke-expected.json -- what
 # tools/update.sh on other machines needs to install it (user 2026-10-26: whoever clones the repo runs it on their own)
 post_release = "python3 tools/release_publish.py --tag $REINS_RELEASE"
-# tools/dev/dev.py is replaced by reins dev start / finish / release; only `dev.py list` still runs (read-only)
-blocked_tools = ["tools/dev/dev.py"]
+# legacy/tools/dev/dev.py is replaced by reins dev start / finish / release; only `dev.py list` still runs (read-only)
+blocked_tools = ["tools/dev/dev.py", "legacy/tools/dev/dev.py"]
 
 [dev.upstream]
 # a change to these files can change every output after it: it needs the pipeline tier on an idle GPU (~1.5 h),
 # or reins dev finish VERSION --skip-tier upstream --why '...' (recorded)
-files = ["e2e_plan_extract/s1_inputs/*", "e2e_plan_extract/s2_extract/*", "e2e_plan_extract/s3_georef/*",
-         "e2e_plan_extract/s3_trace/*", "e2e_plan_extract/resumable.py", "tools/run_local_qa.sh"]
-gate = "python3 $REINS_ADAPTER/gate.py python3 benchmark/qa359/gate.py --tier pipeline"
+files = ["e2e_plan_extract/pool1/plan/prescan/*", "e2e_plan_extract/pool1/plan/extplan/*"]
+# since 2026-12-07 (e2e = input + pool1) PreScan / ExtPlan are pool1's plan programs: their tier is the plan-box gate
+gate = "python3 $REINS_ADAPTER/gate.py MALLOC_ARENA_MAX=2 /env/venv/yolo/bin/python benchmark/extplan/yolo_gate.py"
 # the gate runs under a resource claim (#88, 2026-12-01): the broker grants no batch the GPU on top of it
 gpu_gb = 12.0
 mem_gb = 16.0
@@ -59,15 +59,16 @@ wait_h = 6
 work_dirs = ["/data/councils/*/runs/{batch}", "/data/benchmarks/*/experiments/{batch}", "/data/lab/datasets/*/runs/{batch}",
              "/data/lab/projects/*/runs/{batch}"]
 # shown on the board for every batch of this project
-probe = "python3 /env/code/e2e-plan-extract/tools/qa_status.py {work_dir}"
+# run_local_qa.sh batches only; the main checkout keeps that pipeline under legacy/ (2026-12-07), its last release has it
+probe = "python3 /env/code/e2e-plan-extract-rel-qa-20261203-3/tools/qa_status.py {work_dir}"
 # a session never runs these itself, also not through a wrapper script: only `reins run` starts them
 programs = ["run_local_qa.sh", "run_rework.sh", "boundary_lab.py", "qa_judge.py", "case_classify.py", "noplan_reader.py",
             "vlm_crops.py", "vet_crops.py", "qa_input_polygon.py", "e2e_plan_extract.georef.batch",
             "e2e_plan_extract.georef.read_vlm", "e2e_plan_extract.georef.ocr_rotated",
             "e2e_plan_extract.s3_georef.batch", "e2e_plan_extract.s3_georef.read_vlm", "e2e_plan_extract.s3_georef.ocr_rotated"]
-# tools/run_local_qa.sh reports these stages through $E2E_STAGE_HOOK (stage_hook.py here): open a batch with
+# legacy/tools/run_local_qa.sh reports these stages through $E2E_STAGE_HOOK (stage_hook.py here): open a batch with
 #   --stage prepare --stage plan_crop=V --stage georef=V --stage trace=V --stage check=V:paid
-# and start it with  reins run BATCH --self-staged -- tools/run_local_qa.sh EVAL_DIR
+# and start it with  reins run BATCH --self-staged -- legacy/tools/run_local_qa.sh EVAL_DIR
 stages = ["prepare", "plan_crop", "georef", "trace", "check"]
 
 # what a reins run gives e2e, in e2e's own words (it reads no reins variable): the run id, the stage hook, the module
@@ -259,13 +260,13 @@ mem_gb = 11                # ~10-11 GB each with MALLOC_ARENA_MAX=2, up to 16 GB
 
 [modules.prepare]
 about = "预处理（第 0 步，页面分类之前的一切）：按文件头识别类型、展开多帧 TIFF、去掉旧流程派生件、去重、胶片夹分帧、负片反转、拼板拆页、逐 case 清单"
-files = ["e2e_plan_extract/s1_inputs/sources.py", "legacy_produce/stage_a/batch_ocr.py",
-         "e2e_plan_extract/s1_inputs/frames.py", "e2e_plan_extract/s1_inputs/vendor/scan_file_disassemble.py"]
+files = ["e2e_plan_extract/pool1/plan/prescan/sources.py", "legacy/legacy_produce/stage_a/batch_ocr.py",
+         "e2e_plan_extract/pool1/plan/prescan/frames.py", "e2e_plan_extract/pool1/plan/prescan/vendor/scan_file_disassemble.py"]
 tools = ["source_normalise", "frame_split"]
 
 [modules.plan_crop]
 about = "从扫描页挑出图纸页，裁出 site / location plan（第 1-5 步）"
-files = ["e2e_plan_extract/s1_inputs/*", "e2e_plan_extract/s2_extract/*"]
+files = ["e2e_plan_extract/pool1/plan/prescan/*", "e2e_plan_extract/pool1/plan/extplan/*"]
 prompts = ["crops", "verify", "pick", "plan_type", "slot"]
 models = ["local_vlm"]
 weights = ["txtdraw", "plan_notplan", "text_image", "multi_single", "panel_yolo", "plan_type_yolo", "plan_box_yolo", "qwen_vl", "doclayout_v3", "ppocr_det", "ppocr_rec", "plan_quality", "plot_seg", "plan_type"]
@@ -279,7 +280,7 @@ tools = ["stage_a_launcher", "page_gate", "panel_crop", "model_io", "vlm_cache",
 # and scores it against bench-plan-crops v3's YOLO baseline; module_gate.py (v1) re-ran the retired Qwen crop flow.
 # v2 硬指标不看图的类型（user 2026-12-02: 我无所谓site还是location）：第 1 张对、前 3 张有对的、真值页完整框住 / 切坏、
 # 真值图页被判成文档；两个位置选对数和用户规则只记录
-cmd = "python3 $REINS_ADAPTER/gate.py MALLOC_ARENA_MAX=2 /env/venv/yolo/bin/python benchmark/s2_crops/yolo_gate.py"
+cmd = "python3 $REINS_ADAPTER/gate.py MALLOC_ARENA_MAX=2 /env/venv/yolo/bin/python benchmark/extplan/yolo_gate.py"
 benchmark = "bench-plan-crops"
 # held as a resource claim while the gate runs (#88, 2026-12-01: the watchdog killed the v1 gate at 94% GPU when the
 # broker granted a production georef on top of it); v2: page classes + plan-box YOLO + scorers, the local Qwen only
@@ -289,7 +290,7 @@ mem_gb = 8.0
 
 [modules.georef]
 about = "把图纸放到地图上：读路名、比例、门牌号，配准到 EPSG:27700（第 6-10 步）"
-files = ["e2e_plan_extract/s3_georef/*"]
+files = ["legacy/e2e_plan_extract/s3_georef/*"]
 prompts = ["roads_scale"]
 models = ["local_vlm"]
 weights = ["minima_loftr", "qwen_vl", "ppocr_det", "ppocr_rec"]
@@ -298,7 +299,7 @@ tools = ["rotated_ocr", "scale_text", "read_vlm", "georef_batch", "plan_pose", "
 
 [modules.trace]
 about = "沿申请人画的红线描出多边形（第 11 步）"
-files = ["e2e_plan_extract/s3_trace/*"]
+files = ["legacy/e2e_plan_extract/s3_trace/*"]
 prompts = ["locate", "house_number"]
 models = ["local_vlm"]
 weights = ["qwen_vl"]
@@ -306,25 +307,25 @@ tools = ["boundary_lab", "heavy_line", "fork_map"]
 
 [modules.judge]
 about = "两个模型对照图纸，判断交付的多边形对不对（第 14 步）"
-files = ["e2e_plan_extract/s4_verify/qa_judge.py"]
+files = ["legacy/e2e_plan_extract/s4_verify/qa_judge.py"]
 prompts = ["judge", "boundary_check", "tree_judge", "tree_boundary_check", "local_screen"]
 models = ["judge_primary", "judge_second", "judge_tiebreak"]
 tools = ["judge_evidence"]
 
 [modules.lanes]
 about = "按各项判定把 case 分到自动放行 / 人工审核 / 退回（第 12、13、15 步）"
-files = ["e2e_plan_extract/s4_verify/qa_input_polygon.py", "e2e_plan_extract/s4_verify/qa_final.py",
-         "e2e_plan_extract/s4_verify/case_classify.py", "e2e_plan_extract/s4_verify/redline_agree.py",
-         "e2e_plan_extract/s5_review/noplan_reader.py", "e2e_plan_extract/s5_review/noplan_model.json",
-         "e2e_plan_extract/s5_review/team_workbook.py", "e2e_plan_extract/s5_review/pool_rates.json",
-         "e2e_plan_extract/s5_review/polygon_rules/*"]
+files = ["e2e_plan_extract/pool1/plan/geotextcheck/qa_input_polygon.py", "legacy/e2e_plan_extract/s4_verify/qa_final.py",
+         "legacy/e2e_plan_extract/s4_verify/case_classify.py", "e2e_plan_extract/pool1/plan/geotextcheck/redline_agree.py",
+         "e2e_plan_extract/pool1/plan/geotextcheck/noplan_reader.py", "e2e_plan_extract/pool1/plan/geotextcheck/noplan_model.json",
+         "legacy/e2e_plan_extract/s5_review/team_workbook.py", "legacy/e2e_plan_extract/s5_review/pool_rates.json",
+         "e2e_plan_extract/pool1/plan/geotextcheck/polygon_rules/*"]
 prompts = ["case_class", "noplan_read"]
 models = ["case_class", "noplan_read"]
 tools = ["case_classify", "rule_classifiers", "qa_input_polygon", "redline_agree", "qa_final", "noplan_reader", "team_workbook"]
 
 [modules.redraw]
 about = "DrawPolygon 机器出图：图纸上的红线圈经配准放到地图上、贴合 OS MasterMap 地块，得到每个 case 的机器多边形和置信档 A-D，与交付多边形并排（第 13 步，只作证据和修改建议，不改任何判定）"
-files = ["e2e_plan_extract/s4_verify/redraw.py"]
+files = ["legacy/e2e_plan_extract/s4_verify/redraw.py"]
 tools = ["redraw"]
 
 # [modules.review] retired 2026-11-19: the review page (server.py, index.html, db.py, queues.py) moved to web-app
@@ -332,7 +333,7 @@ tools = ["redraw"]
 
 [modules.fme_check]
 about = "FmeCheck（第 15f 步，用户 2026-11-17：FME 检测做成单独的模块）：客户 FME 规则（Landmark Spatial Dashboard v3-8 的 SA / RM 规则）查每个 case 可能交付的每个多边形（交付的、DrawPolygon 的、GeoTextCheck 的），必须修的先自动修，修不了的交给人；交付命令的 FME 关卡用同一份规则"
-files = ["e2e_plan_extract/fme/*", "docs/FME_GATE.md", "tests/test_fme.py", "tests/test_fme_stage.py", "benchmark/fme/*"]
+files = ["e2e_plan_extract/common/fme/*", "docs/FME_GATE.md", "tests/test_fme.py", "tests/test_fme_stage.py", "benchmark/fme/*"]
 tools = ["fme_rules"]
 
 [modules.fme_check.gate]
@@ -348,108 +349,108 @@ files = ["e2e_plan_extract/pool1/*", "tests/test_pool1_*.py", "docs/POOL1.md"]
 
 [modules.readymap_pack]
 about = "ReadyMapPack：在上传人自己的电脑上把一个 run 打成包（pool1.json、各阶段结果、页面要的图），传进他在收件桶里的文件夹；约定见 readymap qa/docs/PACK.md"
-files = ["e2e_plan_extract/readymap_pack/*", "tests/test_readymap_pack*.py", "docs/READYMAP_PACK.md"]
+files = ["e2e_plan_extract/common/readymap_pack/*", "tests/test_readymap_pack*.py", "docs/READYMAP_PACK.md"]
 
 [modules.intake]
-about = "intake（用户 2026-11-19：e2e 的专门子模块，从本地仓库 /env/code/intake 搬入）：客户给的输入在批次开始前备齐——S3 新清单监视（30 分钟）、每日客户文件登记、case 表和报告、intake 批次（取文件、清单画像、采集规则、映射、账本）；python3 -m e2e_plan_extract.intake；docs/INTAKE.md"
-files = ["e2e_plan_extract/intake/*", "tests/test_intake*.py", "docs/INTAKE.md", "tools/install_intake_timers.sh",
+about = "intake（用户 2026-11-19：e2e 的专门子模块，从本地仓库 /env/code/intake 搬入）：客户给的输入在批次开始前备齐——S3 新清单监视（30 分钟）、每日客户文件登记、case 表和报告、intake 批次（取文件、清单画像、采集规则、映射、账本）；python3 -m e2e_plan_extract.input；docs/INPUT.md"
+files = ["e2e_plan_extract/input/*", "tests/test_intake*.py", "docs/INPUT.md", "tools/install_intake_timers.sh",
          "tools/systemd/intake-*"]
 
 [modules.pipeline_ctl]
 about ="流水线和 reins 的接口：阶段边界、逐 case 账本、付费调用走网关、门禁结果"
-files = ["e2e_plan_extract/runctl.py", "tests/test_runctl.py", "tools/run_local_qa.sh", "tools/run_record.py",
-         "tools/cloud/*", "docs/CLOUD.md", "tools/setup_env.sh", "tools/container.sh", "docker/*", "docs/CONTAINER.md", "e2e_plan_extract/results_store.py"]
+files = ["e2e_plan_extract/common/runctl.py", "tests/test_runctl.py", "legacy/tools/run_local_qa.sh", "legacy/tools/run_record.py",
+         "legacy/tools/cloud/*", "legacy/docs/CLOUD.md", "tools/setup_env.sh", "legacy/tools/container.sh", "legacy/docker/*", "legacy/docs/CONTAINER.md", "e2e_plan_extract/common/results_store.py"]
 tools = ["run_record"]
 
 # ---- versioned artifacts (ReinsLite C17): prompts live in the code as constants; reins reads them by symbol, hashes
 # the text and gives each distinct text a version (prompt-<name>-vN). A changed prompt is a new version; the module
 # version that carries it pins it; a workflow version pins the whole set. `title` is the short name on the board.
 [prompts.crops]
-file = "e2e_plan_extract/s2_extract/vlm_crops.py"
+file = "legacy/e2e_plan_extract/s2_extract/vlm_crops.py"
 symbol = "PROMPT"
 title = "框图纸"
 about = "让本地视觉模型框出页面上每一张土地图纸（第 2 步）"
 
 [prompts.verify]
-file = "e2e_plan_extract/s2_extract/vlm_crops.py"
+file = "legacy/e2e_plan_extract/s2_extract/vlm_crops.py"
 symbol = "VERIFY_Q"
 title = "是不是图纸"
 about = "对每张裁图问一句：这是不是土地图纸（第 2 步）"
 
 [prompts.pick]
-file = "e2e_plan_extract/s2_extract/vlm_crops.py"
+file = "legacy/e2e_plan_extract/s2_extract/vlm_crops.py"
 symbol = "PICK_Q"
 title = "挑最佳"
 about = "几张裁图里哪张是最好的 site plan（第 4 步）"
 
 [prompts.plan_type]
-file = "e2e_plan_extract/s2_extract/vlm_crops.py"
+file = "legacy/e2e_plan_extract/s2_extract/vlm_crops.py"
 symbol = "TYPE_Q"
 title = "图纸类型"
 about = "site / block plan 还是 location plan，两种问法取平均（第 4 步）"
 
 [prompts.slot]
-file = "e2e_plan_extract/s2_extract/vlm_crops.py"
+file = "legacy/e2e_plan_extract/s2_extract/vlm_crops.py"
 symbol = "SLOT_Q"
 title = "选槽位"
 about = "分别为 site 槽和 location 槽挑最合适的裁图（第 4 步）"
 
 [prompts.roads_scale]
-file = "e2e_plan_extract/s3_georef/read_vlm.py"
+file = "legacy/e2e_plan_extract/s3_georef/read_vlm.py"
 symbol = "Q"
 title = "读路名比例"
 about = "读出图上的路名（带框）和比例尺（第 8 步）"
 
 [prompts.locate]
-file = "e2e_plan_extract/s3_trace/boundary_lab.py"
+file = "legacy/e2e_plan_extract/s3_trace/boundary_lab.py"
 symbol = "LOCATE_Q"
 title = "框出地块"
 about = "没有可靠种子点时，让模型按地址框出地块（第 11 步）"
 
 [prompts.house_number]
-file = "e2e_plan_extract/s3_trace/boundary_lab.py"
+file = "legacy/e2e_plan_extract/s3_trace/boundary_lab.py"
 symbol = "NUMBER_Q"
 title = "找门牌号"
 about = "在 OS 小图上找种子点附近的门牌号（第 11 步）"
 
 [prompts.judge]
-file = "e2e_plan_extract/s4_verify/qa_judge.py"
+file = "legacy/e2e_plan_extract/s4_verify/qa_judge.py"
 symbol = "PROMPT"
 title = "判定多边形"
 about = "两个模型对照图纸判断多边形是否正确的提示词（第 14 步）"
 
 [prompts.boundary_check]
-file = "e2e_plan_extract/s4_verify/qa_judge.py"
+file = "legacy/e2e_plan_extract/s4_verify/qa_judge.py"
 symbol = "BOUNDARY_CHECK"
 title = "边界复查"
 about = "两个判定都通过时再问一次：有没有把红线外的房子圈进来（第 14 步）"
 
 [prompts.tree_judge]
-file = "e2e_plan_extract/s4_verify/qa_judge.py"
+file = "legacy/e2e_plan_extract/s4_verify/qa_judge.py"
 symbol = "TREE_PROMPT"
 title = "判定树木多边形"
 about = "树木工程（TPO / TCA / TPC）：多边形圈住图纸标的树即正确，没有可用图纸时退回整个地址地块（第 14 步）"
 
 [prompts.tree_boundary_check]
-file = "e2e_plan_extract/s4_verify/qa_judge.py"
+file = "legacy/e2e_plan_extract/s4_verify/qa_judge.py"
 symbol = "TREE_BOUNDARY_CHECK"
 title = "树木边界复查"
 about = "树木工程两个判定都通过时再问一次：有没有漏掉图纸标的树、是不是落在别的地块（第 14 步）"
 
 [prompts.local_screen]
-file = "e2e_plan_extract/s4_verify/qa_judge.py"
+file = "legacy/e2e_plan_extract/s4_verify/qa_judge.py"
 symbol = "SCREEN_PROMPT"
 title = "本地放行筛查"
 about = "本地核对放行的 case：先描述图纸上标的场地，再和多边形逐块比较；偏小、位置不对、形状不符转人工（第 14 步）"
 
 [prompts.case_class]
-file = "e2e_plan_extract/s4_verify/case_classify.py"
+file = "legacy/e2e_plan_extract/s4_verify/case_classify.py"
 symbol = "PROMPT"
 title = "案件分类"
 about = "按文字给申请分类（新建 / 地址不精确 / 指向他处）的提示词（第 12 步）"
 
 [prompts.noplan_read]
-file = "e2e_plan_extract/s5_review/noplan_reader.py"
+file = "e2e_plan_extract/pool1/plan/geotextcheck/noplan_reader.py"
 symbol = "PROMPT"
 title = "无图核对"
 about = "没有图纸的 case：读事实表（记录、多边形、OS 地图、地址和地址历史），按 HMLR 的 Draw 标准判对错（第 15 步）"
@@ -495,7 +496,7 @@ title = "Qwen 视觉"
 about = "本地视觉模型：裁图、读路名和比例、描线时找地块"
 
 [workflows.local_qa]
-about = "交付多边形的本地质检流水线 tools/run_local_qa.sh（5 个阶段，15 步）"
+about = "交付多边形的本地质检流水线 legacy/tools/run_local_qa.sh（5 个阶段，15 步）"
 
 [[workflows.local_qa.stages]]
 name = "prepare"
@@ -689,103 +690,103 @@ about = "PP-DocLayoutV3 版面检测：大图上找标题面板（官方模型�
 # version; paths outside this repo allowed), api = endpoint + fixed parameters, data = a file outside the repo
 # (its listing; a production batch refuses to start when it changed since its registered version).
 [tools.run_record]
-files = ["tools/run_record.py", "/env/code/ReinsLite/adapters/e2e/stage_hook.py"]
+files = ["legacy/tools/run_record.py", "/env/code/ReinsLite/adapters/e2e/stage_hook.py"]
 title = "运行记录"
 about = "每步产出点数、阶段边界、逐 case 账本"
 
 [tools.source_normalise]
-files = ["e2e_plan_extract/s1_inputs/sources.py", "legacy_produce/stage_a/batch_ocr.py"]
+files = ["e2e_plan_extract/pool1/plan/prescan/sources.py", "legacy/legacy_produce/stage_a/batch_ocr.py"]
 title = "源文件整理"
 about = "按文件头识别类型，PDF 转页、多帧 TIFF 拆页，去掉旧流程派生件和重复件，写逐 case 清单"
 
 [tools.stage_a_launcher]
-files = ["e2e_plan_extract/s2_extract/run_case.py", "e2e_plan_extract/s2_extract/predict_one.py",
-         "e2e_plan_extract/s2_extract/stage_a_batch.py"]
+files = ["legacy/e2e_plan_extract/s2_extract/run_case.py", "e2e_plan_extract/pool1/plan/prescan/predict_one.py",
+         "e2e_plan_extract/pool1/plan/prescan/stage_a_batch.py"]
 title = "分步启动"
 about = "在三个环境里依次跑 OCR、版面和挑图"
 
 [tools.frame_split]
-files = ["e2e_plan_extract/s1_inputs/frames.py", "e2e_plan_extract/s1_inputs/vendor/scan_file_disassemble.py"]
+files = ["e2e_plan_extract/pool1/plan/prescan/frames.py", "e2e_plan_extract/pool1/plan/prescan/vendor/scan_file_disassemble.py"]
 title = "胶片分帧"
 about = "把黑底孔径卡照片拆成单独的文档"
 
 [tools.page_class]
-files = ["e2e_plan_extract/s1_inputs/page_class.py"]
+files = ["e2e_plan_extract/pool1/plan/prescan/page_class.py"]
 title = "文档/图纸分页"
 about = "拆帧之后、OCR 之前判断每页是文档还是图纸；只有图纸页做 OCR 和挑图"
 
 [tools.page_gate]
-files = ["e2e_plan_extract/s2_extract/run_pipeline.py"]
+files = ["e2e_plan_extract/pool1/plan/prescan/run_pipeline.py"]
 title = "挑页闸门"
 about = "四个分类器打分挑图纸页；标题模糊匹配；页面去重；红线检测"
 
 [tools.panel_crop]
-files = ["e2e_plan_extract/s2_extract/crop_plans.py"]
+files = ["e2e_plan_extract/pool1/plan/prescan/crop_plans.py"]
 title = "面板裁切"
 about = "从多图大图上切出带标题的面板（YOLO 3x3 分块 + 整页）"
 
 [tools.model_io]
-files = ["e2e_plan_extract/s2_extract/model_io.py"]
+files = ["e2e_plan_extract/pool1/plan/prescan/model_io.py"]
 title = "模型加载"
 about = "加载权重；安全解码超大扫描图"
 
 [tools.vlm_cache]
-files = ["e2e_plan_extract/s2_extract/vlm_cache.py"]
+files = ["legacy/e2e_plan_extract/s2_extract/vlm_cache.py"]
 title = "模型答案缓存"
 about = "本地视觉模型的答案缓存；只在没命中时才加载模型"
 
 [tools.vlm_crops]
-files = ["e2e_plan_extract/s2_extract/vlm_crops.py"]
+files = ["legacy/e2e_plan_extract/s2_extract/vlm_crops.py"]
 title = "模型补裁挑图"
 about = "模型补裁、复核漏掉的页、两种顺序各问一次挑最佳、分 site/location 槽"
 
 [tools.crop_vetter]
-files = ["e2e_plan_extract/s2_extract/vet_crops.py"]
+files = ["legacy/e2e_plan_extract/s2_extract/vet_crops.py"]
 title = "裁图筛选"
 about = "按分数和模型判断留弃裁图；SIFT 找重复图纸；红线优先排序"
 
 [tools.rotated_ocr]
-files = ["e2e_plan_extract/s3_georef/ocr_rotated.py"]
+files = ["legacy/e2e_plan_extract/s3_georef/ocr_rotated.py"]
 title = "16 角度 OCR"
 about = "每张图纸转 16 个角度做 OCR，去重后一图一个 JSON"
 
 [tools.scale_text]
-files = ["e2e_plan_extract/s3_georef/scale_text.py"]
+files = ["legacy/e2e_plan_extract/s3_georef/scale_text.py"]
 title = "比例尺解析"
 about = "读印刷的 1:N 比例，换算米每像素"
 
 [tools.read_vlm]
-files = ["e2e_plan_extract/s3_georef/read_vlm.py"]
+files = ["legacy/e2e_plan_extract/s3_georef/read_vlm.py"]
 title = "模型读路名"
 about = "OCR 漏掉的路名和比例让本地模型读"
 
 [tools.georef_batch]
-files = ["e2e_plan_extract/s3_georef/batch.py"]
+files = ["legacy/e2e_plan_extract/s3_georef/batch.py"]
 title = "配准调度"
 about = "把每张图纸放上地图，跑验收闸门，出对照图"
 
 [tools.plan_pose]
-files = ["e2e_plan_extract/s3_georef/plan.py"]
+files = ["legacy/e2e_plan_extract/s3_georef/plan.py"]
 title = "路名匹配定姿"
 about = "OCR 路名对真实道路；初始位置、旋转、比例；底图切片给 MINIMA"
 
 [tools.names_locate]
-files = ["e2e_plan_extract/s3_georef/names_locate.py"]
+files = ["legacy/e2e_plan_extract/s3_georef/names_locate.py"]
 title = "路口定位"
 about = "用路名交叉口定位图纸，可推翻地理编码"
 
 [tools.road_fit]
-files = ["e2e_plan_extract/s3_georef/road_fit.py"]
+files = ["legacy/e2e_plan_extract/s3_georef/road_fit.py"]
 title = "沿路拟合"
 about = "把路名标签贴到对应道路上（ICP）"
 
 [tools.house_numbers]
-files = ["e2e_plan_extract/s3_georef/labels.py"]
+files = ["legacy/e2e_plan_extract/s3_georef/labels.py"]
 title = "门牌号拟合"
 about = "门牌号对 OS Places 点，RANSAC 求相似变换"
 
 [tools.minima_sliding]
-files = ["e2e_plan_extract/s3_georef/sliding.py"]
+files = ["legacy/e2e_plan_extract/s3_georef/sliding.py"]
 title = "MINIMA 滑窗"
 about = "按角度和比例滑窗配准（从 GeoPlanAgent 搬入）"
 
@@ -795,53 +796,53 @@ title = "GeoPlanAgent 匹配库"
 about = "仓库外：run_minima、仿射估计、窗口打分、切片计算"
 
 [tools.address_parser]
-files = ["e2e_plan_extract/s3_georef/address.py"]
+files = ["e2e_plan_extract/pool1/plan/geotextcheck/address.py"]
 title = "地址解析"
 about = "解析记录里的地址，给每个候选打分"
 
 [tools.reliable_point]
-files = ["e2e_plan_extract/s3_georef/geocode.py"]
+files = ["e2e_plan_extract/pool1/plan/geotextcheck/geocode.py"]
 title = "可靠地理编码"
 about = "只认就是这一户的地理编码，其余不用"
 
 [tools.os_http]
-files = ["e2e_plan_extract/os_http.py"]
+files = ["e2e_plan_extract/common/os_http.py"]
 title = "OS 请求重试"
 about = "OS 接口遇 429 退避重试"
 
 [tools.boundary_lab]
-files = ["e2e_plan_extract/s3_trace/boundary_lab.py"]
+files = ["legacy/e2e_plan_extract/s3_trace/boundary_lab.py"]
 title = "描线调度"
 about = "选种子点、试几种成环方法、量地块面积"
 
 [tools.heavy_line]
-files = ["e2e_plan_extract/s3_trace/heavy.py"]
+files = ["e2e_plan_extract/pool1/plan/geotextcheck/heavy.py"]
 title = "红线追踪"
 about = "沿地块周围画的红线或粗线描边"
 
 [tools.fork_map]
-files = ["e2e_plan_extract/resumable.py"]
+files = ["legacy/e2e_plan_extract/resumable.py"]
 title = "逐图进程"
 about = "一张图一个进程，限时、可续跑"
 
 [tools.team_workbook]
-files = ["e2e_plan_extract/s5_review/team_workbook.py"]
+files = ["legacy/e2e_plan_extract/s5_review/team_workbook.py"]
 title = "分工表"
 about = "给核查团队的工作簿：按无图评分分 S1-S6（必查 / 要查 / 抽查 / 放行 / 无扫描件 / 无多边形）、每个 case 一个 HMLR 问题代码、抽样标记、核查结果填写列（第 0n 步和第 15 步）"
 
 [tools.fme_rules]
-files = ["e2e_plan_extract/fme/rules.py", "e2e_plan_extract/fme/context.py", "e2e_plan_extract/fme/stage.py"]
+files = ["e2e_plan_extract/common/fme/rules.py", "e2e_plan_extract/common/fme/context.py", "e2e_plan_extract/common/fme/stage.py"]
 title = "FME 规则"
 about = "客户 FME 规则（Landmark Spatial Dashboard v3-8）：形状规则、和客户给的数据比对、必须修的自动修复；GeoTextCheck 的出图、FmeCheck 和交付命令共用"
 
 [tools.noplan_reader]
-files = ["e2e_plan_extract/s5_review/noplan_reader.py", "e2e_plan_extract/s5_review/noplan_model.json",
-         "e2e_plan_extract/s5_review/polygon_rules/*"]
+files = ["e2e_plan_extract/pool1/plan/geotextcheck/noplan_reader.py", "e2e_plan_extract/pool1/plan/geotextcheck/noplan_model.json",
+         "e2e_plan_extract/pool1/plan/geotextcheck/polygon_rules/*"]
 title = "无图核对"
 about = "没有图纸的 case：事实表 + DeepSeek 读表 + 规则代码（polygon_rules，geocoding 仓库 polygon_confidence 的拷贝）+ HMLR 判定上拟合的模型 -> 估计出错概率"
 
 [tools.case_classify]
-files = ["e2e_plan_extract/s4_verify/case_classify.py"]
+files = ["legacy/e2e_plan_extract/s4_verify/case_classify.py"]
 title = "案件分类"
 about = "从地址、OCR、决定书页拼文字，交给 DeepSeek 分类"
 
@@ -851,27 +852,27 @@ title = "规则分类"
 about = "仓库外：按规则给地址类型和用途打标签"
 
 [tools.qa_input_polygon]
-files = ["e2e_plan_extract/s4_verify/qa_input_polygon.py"]
+files = ["e2e_plan_extract/pool1/plan/geotextcheck/qa_input_polygon.py"]
 title = "本地判定"
 about = "对交付多边形给出对 / 错 / 待审 / 退回"
 
 [tools.redraw]
-files = ["e2e_plan_extract/s4_verify/redraw.py"]
+files = ["legacy/e2e_plan_extract/s4_verify/redraw.py"]
 title = "机器出图"
 about = "红线圈 + 配准 + 贴合 OS 地块 -> 机器多边形，置信档 A-D（529 个已知正确多边形上实测），与交付多边形的关系 same / close / differs"
 
 [tools.redline_agree]
-files = ["e2e_plan_extract/s4_verify/redline_agree.py"]
+files = ["e2e_plan_extract/pool1/plan/geotextcheck/redline_agree.py"]
 title = "红线比对"
 about = "把多边形投到图纸红线上，算覆盖和精度"
 
 [tools.judge_evidence]
-files = ["e2e_plan_extract/s4_verify/qa_judge.py"]
+files = ["legacy/e2e_plan_extract/s4_verify/qa_judge.py"]
 title = "判定证据图"
 about = "画带 OS 线划的地图和配准后的图纸窗口，交给判定模型"
 
 [tools.qa_final]
-files = ["e2e_plan_extract/s4_verify/qa_final.py"]
+files = ["legacy/e2e_plan_extract/s4_verify/qa_final.py"]
 title = "分道规则"
 about = "自动放行还是人工，并写明原因类别"
 

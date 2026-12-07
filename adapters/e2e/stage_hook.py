@@ -54,8 +54,16 @@ from pathlib import Path
 
 REPO = Path(os.environ.get("E2E_REPO") or os.getcwd()).resolve()
 sys.path.insert(0, str(REPO / "tools"))
-import run_record  # noqa: E402  (tools/run_record.py: the step output checks)
-from run_record import plan_keys  # noqa: E402  (s3_georef.plan_key: each plan's own output name)
+try:                                     # a release of the scan -> polygon pipeline (run_local_qa.sh): its own checks
+    import run_record  # noqa: E402  (tools/run_record.py: the step output checks)
+    from run_record import plan_keys  # noqa: E402  (s3_georef.plan_key: each plan's own output name)
+except ImportError:                      # e2e since 2026-12-07 (input + pool1): that pipeline is under legacy/, not run
+    run_record = None                    # from here; the case-set and name checks below still work
+    sys.path.insert(0, str(REPO))
+    try:
+        from e2e_plan_extract.common.plan_keys import plan_keys  # noqa: E402
+    except ImportError:
+        plan_keys = None
 
 STAGES = ("prepare", "plan_crop", "georef", "trace", "check")
 KEY = ["council", "oachargeid", "further_information_reference"]
