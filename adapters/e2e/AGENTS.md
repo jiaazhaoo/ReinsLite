@@ -9,8 +9,8 @@ path. There is no other way to change its code or run its pipeline here (user, 2
 1. `reins dev start MODULE SUFFIX --about 'one line'` (`--from-batch B --cases ID,...` when a run showed the problem);
    a worktree made earlier: `reins dev adopt WORKTREE MODULE SUFFIX --about ...`. Edits outside your own candidate
    worktree are refused by the hook.
-2. Reach main only through the gate: `reins dev finish VERSION` (vocab check + `benchmark/judge_hmlr/gate.py`, run by
-   `gate.py` here with `--out $REINS_GATE_OUT`). Files in `[dev.upstream]` need the pipeline tier on an idle GPU, or
+2. Reach main only through the gate: `reins dev finish VERSION` (vocab check + `gate_input_pool1.py` here: the repo's tests +
+   pool1's pool-share check, since 2026-12-07; run by `gate.py` here with `--out $REINS_GATE_OUT`). Files in `[dev.upstream]` need the pipeline tier on an idle GPU, or
    `--skip-tier upstream --why '...'`.
 3. Releases: `reins dev release --note '...'` (tags `qa-YYYYMMDD-N`, read-only tree `e2e-plan-extract-rel-qa-...`).
 4. A change to these settings or to the glue here is a ReinsLite change: `reins dev start core SUFFIX` in /env/code/ReinsLite.
