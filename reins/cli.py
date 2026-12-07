@@ -679,7 +679,9 @@ def main(argv: list[str] | None = None) -> int:
                 first = "supervisor starting"
             print(f"detached: {first}, supervisor pid {res['supervisor_pid']}; this command returns now and the run "
                   f"goes on without this session\n"
-                  f"  log {res['log']}\n"
+                  + (f"  own systemd scope {res['scope']} (survives a desktop app restart)\n" if res.get("scope") else
+                     "  no systemd scope (no user manager answered): it lives in this caller's cgroup\n")
+                  + f"  log {res['log']}\n"
                   f"  the batch is marked done when its last stage ends; the process may still be finishing then\n"
                   f"  block until it exits: reins wait {args.batch}   |   reins batch status {args.batch}"
                   f"   |   reins ctl pause|resume|stop {args.batch}")

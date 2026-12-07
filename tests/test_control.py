@@ -275,6 +275,57 @@ class Runner(Base):
         time.sleep(1)                                               # the supervisor must not retry a stopped run
         self.assertEqual(self.con.execute("SELECT COUNT(*) FROM process").fetchone()[0], 1)
 
+    def test_run_in_own_systemd_scope(self):
+        # 2026-12-06: runs started from a Claude session lived in the desktop app's scope; stopping that scope kills
+        # every process in it. Now each supervisor gets reins.slice/reins-run-<batch>-<stage>-<ms>.scope
+        if not runner.scope_prefix("reins-run-probe.scope", "probe", dict(os.environ)):
+            self.skipTest("no systemd user manager here")
+        b = self.open(["ocr"])
+        out, esc = self.tmp / "env.txt", self.tmp / "escaped.pid"
+        # $REINS_BATCH must reach the command's own shell untouched (systemd-run expands $VAR unless told not to);
+        # the setsid child leaves the process group: only the scope can stop it
+        cmd = ["sh", "-c", f'echo "$REINS_BATCH" > {out}; setsid sleep 61 & echo $! > {esc}; sleep 30']
+        res = runner.start(self.con, b, "ocr", cmd, self.tmp, retries=3)
+        self.assertTrue(res["scope"].startswith("reins-run-") and res["scope"].endswith(".scope"), res)
+        self.assertTrue(self.wait(lambda: runner.live_processes(self.con, b) and esc.exists() and esc.read_text().strip()))
+        p = runner.live_processes(self.con, b)[0]
+        self.assertEqual(p["scope"], res["scope"])
+        self.assertEqual(runner.unit_of(p["supervisor_pid"]), res["scope"])
+        self.assertEqual(runner.unit_of(p["pgid"]), res["scope"])
+        self.assertIn(f"/{runner.SCOPE_SLICE}/", Path(f"/proc/{p['supervisor_pid']}/cgroup").read_text())
+        self.assertEqual(out.read_text().strip(), b)
+        escaped = int(esc.read_text())
+        self.assertTrue(runner._alive(escaped))
+        runner.ctl(self.con, "pause", b)
+        runner.ctl(self.con, "resume", b)
+        self.assertEqual(batches.get(self.con, b)["status"], "running")
+        msg = runner.ctl(self.con, "stop", b)
+        self.assertIn("1 scope(s)", msg)
+        self.assertTrue(self.wait(lambda: not runner._alive(escaped), secs=10), "the setsid child outlived ctl stop")
+        r = subprocess.run(["systemctl", "--user", "is-active", res["scope"]], capture_output=True, text=True)
+        self.assertNotEqual(r.stdout.strip(), "active")
+        self.assertEqual(self.con.execute("SELECT state FROM process").fetchone()[0], "stopped")
+
+    def test_no_scope_when_off(self):
+        os.environ["REINS_RUN_SCOPE"] = "0"
+        try:
+            b = self.open(["ocr"])
+            res = runner.start(self.con, b, "ocr", ["sh", "-c", "sleep 30"], self.tmp, retries=0)
+            self.assertIsNone(res["scope"])
+            self.assertTrue(self.wait(lambda: runner.live_processes(self.con, b)))
+            self.assertIsNone(runner.live_processes(self.con, b)[0]["scope"])
+            self.assertEqual(runner.ctl(self.con, "stop", b), "stopped 1 process group(s)")
+        finally:
+            del os.environ["REINS_RUN_SCOPE"]
+
+    def test_scope_names_and_stop_only_own(self):
+        n = runner.scope_name("nottingham-wp5-intake-20261206-3", runner.SELF)
+        self.assertRegex(n, r"^reins-run-nottingham-wp5-intake-20261206-3-self-\d+\.scope$")
+        self.assertRegex(runner.scope_name("b 1/x", "a*b"), r"^reins-run-b_1_x-a_b-\d+\.scope$")
+        self.assertFalse(runner.stop_scope("app-com.anthropic.Claude-464257.scope"))   # never the desktop app's own
+        self.assertFalse(runner.stop_scope(None))
+        self.assertEqual(runner.scope_prefix("reins-run-x.scope", "x", {"PATH": "/nonexistent"}), [])
+
     def test_fork_cannot_control(self):
         b = self.open(["ocr"])
         os.environ["REINS_SESSION"] = "sess-B"

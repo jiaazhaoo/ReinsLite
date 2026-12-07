@@ -517,6 +517,7 @@ def config() -> dict:
     defaults = {"gateway_port": 8790, "board_port": 8791, "bench_root": str(home() / "benchmarks"), "notify_cmd": "", "stall_minutes": 30,
                 "disk_pause_pct": 90, "mem_pause_pct": 95, "gpu_warn_pct": 90, "default_call_estimate": 0.05,
                 "spend_warn_fraction": 0.8, "balance_poll_min": 10,
+                "run_scope": True,          # reins run puts each supervisor in its own systemd --user scope (reins/runner.py)
                 "pool": {"daily_cap": 20.0, "weekly_cap": 60.0, "hourly_cap": 6.0, "max_batch_cap": 15.0,
                          "per_session_daily_cap": 10.0, "max_consecutive_failures": 10},
                 # C10 admission budget and C8 kill detection (reins/resources.py)
@@ -564,7 +565,8 @@ MIGRATIONS = [# a case key of several columns (2026-11-20): the batch's key fiel
               ("gate_log", "cases_reused", "INTEGER"),
               ("benchmark", "module", "TEXT"),                  # the module a benchmark scores (None: end to end)
               ("batch", "per_case", "INTEGER DEFAULT 1"),       # 0: the run records no per-case outcomes (reins/invariants.py)
-              ("spend_reserve", "provider", "TEXT")]             # per-provider caps (2026-10-23) count a provider's open holds
+              ("spend_reserve", "provider", "TEXT"),             # per-provider caps (2026-10-23) count a provider's open holds
+              ("process", "scope", "TEXT")]                      # the systemd --user scope reins put the run in (2026-12-07)
 
 
 def _rename_legacy(con: sqlite3.Connection) -> None:

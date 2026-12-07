@@ -9,7 +9,11 @@
                                  (reins run itself returns at once: detached)
 
 `run` records the stage start, then hands the command to a supervisor that lives in its own session (it survives the
-Claude session that launched it). The command runs in a fresh process group, so pause/stop act on the whole tree
+Claude session that launched it). Where a systemd user manager answers, the supervisor also gets its own scope,
+`reins.slice/reins-run-<batch>-<stage>-<ms>.scope` (config run_scope, default on): a process started from a Claude
+session otherwise stays in the desktop app's cgroup (app-com.anthropic.Claude-<pid>.scope), and when systemd stops that
+scope (the app quits or restarts, a logout) it kills every process in it, setsid or not. The scope is recorded on the
+process row; `ctl stop` stops it once the supervisor is done, so nothing the command left behind keeps running. The command runs in a fresh process group, so pause/stop act on the whole tree
 by pgid; nobody hunts PIDs. The supervisor marks the stage done when the command exits 0 and every case is
 accounted for, retries production/rework commands on failure (the command itself must be resumable), and
 notifies the user either way.
@@ -31,6 +35,7 @@ import json
 import re
 import os
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -102,11 +107,73 @@ def start(con, batch: str, stage: str, cmd: list[str], cwd: Path, module_version
         Path(str(log) + ".env.json").write_text(json.dumps(knobs(env), indent=1, sort_keys=True))
     except OSError:
         pass
-    sup = subprocess.Popen([sys.executable, "-m", "reins.runner", "--supervise", json.dumps(spec)],
+    env = {**env, "REINS_HOME": str(home())}
+    scope = scope_name(batch, stage)
+    wrap = scope_prefix(scope, f"reins run {batch} {stage}", env)
+    spec["scope"] = scope if wrap else None
+    sup = subprocess.Popen(wrap + [sys.executable, "-m", "reins.runner", "--supervise", json.dumps(spec)],
                            start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                           stderr=open(str(log) + ".supervisor", "ab"), cwd=str(cwd),
-                           env={**env, "REINS_HOME": str(home())})
-    return {"supervisor_pid": sup.pid, "log": str(log), "warnings": warnings, **_started(con, sup)}
+                           stderr=open(str(log) + ".supervisor", "ab"), cwd=str(cwd), env=env)
+    return {"supervisor_pid": sup.pid, "log": str(log), "warnings": warnings, "scope": spec["scope"], **_started(con, sup)}
+
+
+SCOPE_PREFIX = "reins-run-"
+SCOPE_SLICE = "reins.slice"
+
+
+def scope_name(batch: str, stage: str) -> str:
+    """A unit name of its own per start: reins-run-<batch>-<stage>-<ms>.scope (systemd allows [A-Za-z0-9:_.-])."""
+    base = re.sub(r"[^A-Za-z0-9:_.-]", "_", f"{batch}-{'self' if stage == SELF else stage}")[:200]
+    return f"{SCOPE_PREFIX}{base}-{int(time.time() * 1000)}.scope"
+
+
+def _scope_wanted() -> bool:
+    v = os.environ.get("REINS_RUN_SCOPE")
+    if v is None:
+        v = config().get("run_scope", True)
+    return str(v).strip().lower() not in ("0", "false", "no", "off", "")
+
+
+def scope_prefix(unit: str, description: str, env: dict) -> list[str]:
+    """systemd-run --user --scope ... in front of the supervisor command, or [] where there is no user manager to ask
+    (no systemd-run, no user bus, run_scope off): then the supervisor is detached as before, in the caller's cgroup.
+    --scope execs the command in place, so the pid Popen returns is still the supervisor's. --expand-environment=no:
+    systemd-run would otherwise expand $VAR in the command's arguments (the JSON spec carries the user's command)."""
+    if not _scope_wanted():
+        return []
+    exe = shutil.which("systemd-run", path=env.get("PATH"))
+    if not exe:
+        return []
+    base = [exe, "--user", "--scope", "--quiet", "--collect", "--expand-environment=no", f"--slice={SCOPE_SLICE}"]
+    try:                                                    # ~10 ms: the user bus answers and this systemd knows the flags
+        ok = subprocess.run(base + ["true"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, timeout=15).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        ok = False
+    return base + [f"--unit={unit}", f"--description={description[:200]}"] if ok else []
+
+
+def unit_of(pid: int) -> str | None:
+    """The systemd unit a process lives in: the last part of its cgroup path (app-...scope, reins-run-...scope)."""
+    try:
+        line = Path(f"/proc/{pid}/cgroup").read_text().splitlines()[0]
+    except (OSError, IndexError):
+        return None
+    last = line.rsplit("/", 1)[-1]
+    return last if last.endswith((".scope", ".service")) else None
+
+
+def stop_scope(scope: str | None) -> bool:
+    """Stop a scope reins made (never anything else: the desktop app's own scope holds every session). True if it was
+    stopped; a scope already gone (it ends by itself with its last process) is not an error."""
+    if not scope or not scope.startswith(SCOPE_PREFIX) or not scope.endswith(".scope"):
+        return False
+    try:
+        r = subprocess.run(["systemctl", "--user", "stop", scope], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0
 
 
 def _started(con, sup, secs: float = 10) -> dict:
@@ -231,11 +298,12 @@ def _supervise(con, spec: dict) -> int:
             child = subprocess.Popen(spec["cmd"], cwd=spec["cwd"], env=_env(spec), start_new_session=True,
                                      stdin=subprocess.DEVNULL, stdout=logf, stderr=subprocess.STDOUT)
             started_at = now()
+            scope = spec.get("scope") if spec.get("scope") and unit_of(os.getpid()) == spec.get("scope") else None
             with tx(con):
                 cur = con.execute("INSERT INTO process (batch_id, stage, pgid, supervisor_pid, cmd, cwd, log_path, session,"
-                                  " state, attempt, started) VALUES (?,?,?,?,?,?,?,?, 'running', ?, ?)",
+                                  " state, attempt, started, scope) VALUES (?,?,?,?,?,?,?,?, 'running', ?, ?, ?)",
                                   (batch, stage, child.pid, os.getpid(), shlex.join(spec["cmd"]), spec["cwd"],
-                                   spec["log"], spec["session"], attempt, now()))
+                                   spec["log"], spec["session"], attempt, now(), scope))
                 pid_row = cur.lastrowid
             mon = None
             if watch:
@@ -375,9 +443,18 @@ def ctl(con, verb: str, batch: str, why: str = "", system: bool = False, after_k
                     time.sleep(0.5)
                 if not _alive(p["pgid"]):
                     break
+        scopes = 0
+        for p in procs:                              # what the command left behind outside its process group (setsid
+            sc = p["scope"] if "scope" in p.keys() else None      # children): the scope holds them all. The supervisor
+            if not sc:                                            # first records the stop and tells the user
+                continue
+            t0 = time.time()
+            while _alive(p["supervisor_pid"]) and time.time() - t0 < 10:
+                time.sleep(0.2)
+            scopes += stop_scope(sc)
         if b["status"] == "running":
             batches.set_status(con, batch, "paused", why or "stopped by request", system=True)
-        return f"stopped {len(procs)} process group(s)"
+        return f"stopped {len(procs)} process group(s)" + (f" and {scopes} scope(s)" if scopes else "")
     raise ReinsError(f"unknown verb {verb}")
 
 
