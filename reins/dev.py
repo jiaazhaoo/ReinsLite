@@ -204,7 +204,12 @@ def module_gates(cfg: dict, module: str, changed: list[str]) -> list[tuple[str, 
         if hit:
             out.append((m, g))
     out.sort(key=lambda x: (x[0] != module, x[0]))                    # the candidate's own module first
-    return out
+    seen, once = set(), []                                             # two modules sharing one gate cmd run it once
+    for m, g in out:
+        if g["cmd"] not in seen:
+            seen.add(g["cmd"])
+            once.append((m, g))
+    return once
 
 
 def _gate_claim(con, version: str, rule: dict, wait_h: float) -> int:

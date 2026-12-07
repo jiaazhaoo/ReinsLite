@@ -280,7 +280,8 @@ tools = ["stage_a_launcher", "page_gate", "panel_crop", "model_io", "vlm_cache",
 # and scores it against bench-plan-crops v3's YOLO baseline; module_gate.py (v1) re-ran the retired Qwen crop flow.
 # v2 硬指标不看图的类型（user 2026-12-02: 我无所谓site还是location）：第 1 张对、前 3 张有对的、真值页完整框住 / 切坏、
 # 真值图页被判成文档；两个位置选对数和用户规则只记录
-cmd = "python3 $REINS_ADAPTER/gate.py MALLOC_ARENA_MAX=2 /env/venv/yolo/bin/python benchmark/extplan/yolo_gate.py"
+# no_reins + vocab first: a module gate replaces [dev].gate, so it carries the repo-wide checks itself (2026-12-07)
+cmd = "python3 $REINS_ADAPTER/no_reins.py && python3 /env/code/standards/vocab/check.py diff && python3 $REINS_ADAPTER/gate.py MALLOC_ARENA_MAX=2 /env/venv/yolo/bin/python benchmark/extplan/yolo_gate.py"
 benchmark = "bench-plan-crops"
 # held as a resource claim while the gate runs (#88, 2026-12-01: the watchdog killed the v1 gate at 94% GPU when the
 # broker granted a production georef on top of it); v2: page classes + plan-box YOLO + scorers, the local Qwen only
@@ -340,12 +341,19 @@ tools = ["fme_rules"]
 # 规则改了要先过校准（不花钱，约 2 分钟）：bench-fme-landmark（Landmark 自己的 FME 工作簿，174 个、17 个 council）上
 # 逐条规则比对，召回率不能比基准低 0.005 以上，必须修的规则精确率也一样（RM-07/08/09 依赖今天的客户输入，只显示不拦）；
 # 单元测试先过。结果写 $REINS_GATE_OUT
-cmd = "python3 -m pytest -q tests/test_fme.py tests/test_fme_stage.py && python3 $REINS_ADAPTER/gate.py python3 benchmark/fme/gate.py"
+cmd = "python3 $REINS_ADAPTER/no_reins.py && python3 /env/code/standards/vocab/check.py diff && python3 -m pytest -q tests/test_fme.py tests/test_fme_stage.py && python3 $REINS_ADAPTER/gate.py python3 benchmark/fme/gate.py"
 benchmark = "bench-fme-landmark"
 
 [modules.pool1]
 about = "pool1（用户 2026-11-19：做成独立模块）：空间包交付前的第一轮分池 correct / unsure / error / query。只读别的阶段的输出文件（plans.json、trace_AutoRef.tsv、redraw.csv、noplan_read.json、fme_check.csv 等），按包配置 pool1/councils/<包>.toml 里的有序规则出 lab/result.csv、detail.csv、layers.gpkg 和 xlsx；含输入准备（客户 JSON + 公司库快照 + mapping）和图纸红线圈形状证据；docs/POOL1.md"
 files = ["e2e_plan_extract/pool1/*", "tests/test_pool1_*.py", "docs/POOL1.md"]
+
+[modules.pool1.gate]
+# 2026-12-07 (user: 挂上): the repo gate (gate_input_pool1.py: pytest tests + pool1 pool share on frozen packages, $0,
+# ~25 min) also as pool1's module gate. Without it, a change touching pool1 and a module that has its own gate (fme_check,
+# plan_crop) ran only that gate and skipped the pool share check; the same cmd runs once per finish.
+cmd = "python3 $REINS_ADAPTER/no_reins.py && python3 /env/code/standards/vocab/check.py diff && python3 $REINS_ADAPTER/gate.py python3 $REINS_ADAPTER/gate_input_pool1.py"
+benchmark = "bench-e2e-input-pool1-v1"
 
 [modules.readymap_pack]
 about = "ReadyMapPack：在上传人自己的电脑上把一个 run 打成包（pool1.json、各阶段结果、页面要的图），传进他在收件桶里的文件夹；约定见 readymap qa/docs/PACK.md"
@@ -355,6 +363,13 @@ files = ["e2e_plan_extract/common/readymap_pack/*", "tests/test_readymap_pack*.p
 about = "intake（用户 2026-11-19：e2e 的专门子模块，从本地仓库 /env/code/intake 搬入）：客户给的输入在批次开始前备齐——S3 新清单监视（30 分钟）、每日客户文件登记、case 表和报告、intake 批次（取文件、清单画像、采集规则、映射、账本）；python3 -m e2e_plan_extract.input；docs/INPUT.md"
 files = ["e2e_plan_extract/input/*", "tests/test_intake*.py", "docs/INPUT.md", "tools/install_intake_timers.sh",
          "tools/systemd/intake-*"]
+
+[modules.intake.gate]
+# 2026-12-07 (user: 挂上): the repo gate (gate_input_pool1.py: pytest tests + pool1 pool share on frozen packages, $0,
+# ~25 min) also as intake's module gate. Without it, a change touching intake and a module that has its own gate (fme_check,
+# plan_crop) ran only that gate and skipped the pool share check; the same cmd runs once per finish.
+cmd = "python3 $REINS_ADAPTER/no_reins.py && python3 /env/code/standards/vocab/check.py diff && python3 $REINS_ADAPTER/gate.py python3 $REINS_ADAPTER/gate_input_pool1.py"
+benchmark = "bench-e2e-input-pool1-v1"
 
 [modules.pipeline_ctl]
 about ="流水线和 reins 的接口：阶段边界、逐 case 账本、付费调用走网关、门禁结果"
