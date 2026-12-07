@@ -557,7 +557,11 @@ def connect(path: Path | None = None, ensure: bool = True) -> sqlite3.Connection
     return con
 
 
-MIGRATIONS = [# a case key of several columns (2026-11-20): the batch's key fields + its case column, and each case's fields
+MIGRATIONS = [# prices as billed (2026-12-07: DeepSeek booked $288 for a $185 balance drop): input tokens the provider
+              # served from its own prompt cache, and an off-peak window (UTC "HH:MM-HH:MM") with its price factor
+              ("price", "cached_input_per_m", "REAL"), ("price", "offpeak", "TEXT"), ("price", "offpeak_factor", "REAL"),
+              ("spend", "tokens_cached", "INTEGER"),
+              # a case key of several columns (2026-11-20): the batch's key fields + its case column, and each case's fields
               ("batch", "case_key_fields", "TEXT"), ("batch_case", "case_key_json", "TEXT"),
               ("batch", "probe_cmd", "TEXT"), ("batch", "time_budget_h", "REAL"), ("batch", "workflow", "TEXT"),
               # module gates (2026-10-19): which module a gate scored, its own metrics, how much of the downstream re-ran

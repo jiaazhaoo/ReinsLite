@@ -9,7 +9,7 @@
   resources [--json]                                                      C10 machine budget, granted and waiting claims
   config    check                                                         the project's reins.toml is consistent
   case      CASE_ID                                                       C1 one case's whole history
-  spend     summary | price | unpriced | reprice MODEL --why | weekly | all  C9
+  spend     summary | price | unpriced | reprice MODEL --why | reconcile PROVIDER | weekly | all  C9
   gateway   serve | client add|list|remove | join                          C9 paid-call proxy (holds the key; shared: reins/remote.py)
   watchdog  once | run                                                    C8
   board     serve                                                         C14
@@ -251,6 +251,12 @@ def build_parser() -> argparse.ArgumentParser:
     x = s.add_parser("summary"); x.add_argument("batch")
     x = s.add_parser("price"); x.add_argument("model"); x.add_argument("input_per_m", type=float)
     x.add_argument("output_per_m", type=float); x.add_argument("--source", default="")
+    x.add_argument("--cached-input", type=float, help="USD per M input tokens the provider served from its prompt cache")
+    x.add_argument("--offpeak", help="UTC window HH:MM-HH:MM with a lower price (may wrap midnight)")
+    x.add_argument("--offpeak-factor", type=float, help="share of the price charged in the off-peak window, e.g. 0.5")
+    x = s.add_parser("reconcile", help="scale a provider's priced rows in a past window to its real balance drop (a decision)")
+    x.add_argument("provider"); x.add_argument("--from", dest="start", required=True); x.add_argument("--to", dest="end", required=True)
+    x.add_argument("--why", required=True); x.add_argument("--apply", action="store_true", help="without it: report only")
     x = s.add_parser("reprice", help="re-price a model's 'default'-priced rows from their tokens at its table price (a decision)")
     x.add_argument("model"); x.add_argument("--batch"); x.add_argument("--why", required=True)
     s.add_parser("unpriced", help="models whose ledger rows were booked at the guessed default price")
@@ -710,7 +716,11 @@ def main(argv: list[str] | None = None) -> int:
             if args.sub == "summary":
                 print(json.dumps(spend.summary(con, args.batch), ensure_ascii=False, indent=1))
             elif args.sub == "price":
-                spend.set_price(con, args.model, args.input_per_m, args.output_per_m, args.source); print("ok")
+                spend.set_price(con, args.model, args.input_per_m, args.output_per_m, args.source,
+                                cached_input_per_m=args.cached_input, offpeak=args.offpeak,
+                                offpeak_factor=args.offpeak_factor); print("ok")
+            elif args.sub == "reconcile":
+                print(json.dumps(spend.reconcile(con, args.provider, args.start, args.end, args.why, args.apply), indent=1))
             elif args.sub == "reprice":
                 r = spend.reprice(con, args.model, args.why, args.batch)
                 print(f"{r['model']}: {r['rows']} rows re-priced ${r['old_usd']:.4f} -> ${r['new_usd']:.4f}"

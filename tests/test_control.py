@@ -170,6 +170,47 @@ class Gateway(Base):
 
 
 class Pricing(Base):
+    def test_billed_terms_cache_hits_and_offpeak(self):
+        from reins import gateway
+        spend.set_price(self.con, "ds", 0.30, 1.20, "published", cached_input_per_m=0.006, offpeak="16:30-00:30",
+                        offpeak_factor=0.5)
+        u = {"prompt_tokens": 1_000_000, "completion_tokens": 100_000, "prompt_cache_hit_tokens": 600_000}
+        peak, src = gateway.cost_of(self.con, "ds", u, at="2026-11-10T10:00:00+00:00")
+        self.assertEqual(src, "table")
+        self.assertAlmostEqual(peak, 0.4 * 0.30 + 0.6 * 0.006 + 0.1 * 1.20)      # 0.2436
+        off, _ = gateway.cost_of(self.con, "ds", u, at="2026-11-10T23:59:00+00:00")
+        self.assertAlmostEqual(off, peak / 2)
+        self.assertAlmostEqual(gateway.cost_of(self.con, "ds", u, at="2026-11-11T00:29:00+00:00")[0], peak / 2)
+        self.assertAlmostEqual(gateway.cost_of(self.con, "ds", u, at="2026-11-11T00:30:00+00:00")[0], peak)
+        # OpenAI-style cached tokens; a model without a cache price bills them as input
+        self.assertEqual(spend.cached_tokens({"prompt_tokens_details": {"cached_tokens": 7}}), 7)
+        spend.set_price(self.con, "plain", 1.0, 2.0)
+        self.assertAlmostEqual(gateway.cost_of(self.con, "plain", u, at="2026-11-10T23:00:00+00:00")[0], 1.0 + 0.2)
+        with self.assertRaises(ReinsError):
+            spend.set_price(self.con, "x", 1, 1, offpeak="16:30-00:30")             # window without its factor
+
+    def test_reconcile_to_balance_drop(self):
+        b = self.open(["judge:paid"], cap=50.0)
+        batches.stage_start(self.con, b, "judge")
+        for _ in range(4):
+            r = spend.reserve(self.con, b, "judge", 0.01)
+            spend.settle(self.con, r, provider="deepseek", model="ds", amount=1.0, priced="table", tokens_in=1,
+                         tokens_out=1, cache_hit=False, request_sha="s", http_status=200)
+        day, end = "2026-01-05", "2026-01-06"
+        self.con.execute("UPDATE spend SET at=?", (f"{day}T00:30:00",))
+        for at, bal in (("00:00", 10.0), ("01:00", 8.0), ("02:00", 40.0), ("03:00", 39.0)):     # 2 + 1 used, +32 top-up
+            self.con.execute("INSERT INTO balance_sample (at, provider, balance) VALUES (?,?,?)",
+                             (f"{day}T{at}:00", "deepseek", bal))
+        self.con.commit()
+        with self.assertRaises(ReinsError):                                         # window not over yet
+            spend.reconcile(self.con, "deepseek", day, "2999-01-01", "d")
+        with self.assertRaises(ReinsError):                                         # no reason
+            spend.reconcile(self.con, "deepseek", day, end, " ")
+        r = spend.reconcile(self.con, "deepseek", day, end, "d")
+        self.assertEqual((r["booked_usd"], r["balance_drop_usd"], r["applied"]), (4.0, 3.0, False))
+        spend.reconcile(self.con, "deepseek", day, end, "decision 2", apply=True)
+        self.assertAlmostEqual(batches.spent(self.con, b), 3.0)
+
     def test_reprice_default_rows_by_decision(self):
         b = self.open(["judge:paid"], cap=50.0)
         batches.stage_start(self.con, b, "judge")
