@@ -12,16 +12,25 @@ import pytest
 
 AD = Path(__file__).resolve().parents[1] / "adapters/e2e"
 E2E = Path(os.environ.get("E2E_REPO") or "/env/code/e2e-plan-extract")
+# the run_local_qa.sh checks (tools/run_record.py) live in releases of the old layout; e2e main keeps that pipeline
+# under legacy/ since 2026-12-07 (input + pool1), so these tests read the newest release tree that still has it
+E2E_RUN = next((r for r in [E2E, *sorted(Path("/env/code").glob("e2e-plan-extract-rel-qa-*"), reverse=True)]
+                if (r / "tools/run_record.py").exists()), E2E)
 HOOK = AD / "stage_hook.py"
 sys.path.insert(0, str(AD))
-needs_e2e = pytest.mark.skipif(not (E2E / "tools/run_record.py").exists(), reason="no e2e checkout")
-if (E2E / "tools/run_record.py").exists():
-    os.environ.setdefault("E2E_REPO", str(E2E))
+needs_e2e = pytest.mark.skipif(not (E2E_RUN / "tools/run_record.py").exists(), reason="no e2e checkout")
+if (E2E_RUN / "tools/run_record.py").exists():
+    _was = os.environ.get("E2E_REPO")
+    os.environ["E2E_REPO"] = str(E2E_RUN)              # stage_hook reads its checkout when imported
     import stage_hook as H  # noqa: E402
+    if _was is None:
+        del os.environ["E2E_REPO"]
+    else:
+        os.environ["E2E_REPO"] = _was
 
 
 def _run(*args):
-    env = dict(os.environ, E2E_REPO=str(E2E))
+    env = dict(os.environ, E2E_REPO=str(E2E_RUN))
     env.pop("REINS_BATCH", None)
     return subprocess.run([sys.executable, str(HOOK), *args], capture_output=True, text=True, env=env)
 
@@ -174,7 +183,7 @@ def test_register_marks(tmp_path):
 
 
 def test_runctl_open_for_a_managed_project_runs_from_its_checkout(tmp_path, monkeypatch):
-    """tools/cloud/prepare.sh opens its chunk runs as project e2e-plan-extract: reins must see e2e's rules."""
+    """tools/cloud/prepare.sh (legacy since 2026-12-07) opens its chunk runs as project e2e-plan-extract: reins must see e2e's rules."""
     fake = tmp_path / "reins"
     fake.write_text(f'#!/bin/bash\necho "$PWD $@" >> {tmp_path}/calls\necho "opened mansfield-wp1-rework-20261119-4"\n')
     fake.chmod(0o755)
@@ -187,8 +196,9 @@ def test_runctl_open_for_a_managed_project_runs_from_its_checkout(tmp_path, monk
         assert call.startswith(f"{E2E} batch open --scope mansfield-wp1 --type rework")
 
 
-needs_names = pytest.mark.skipif(not (E2E / "e2e_plan_extract/case_names.py").exists()
-                                 or "def case_folder" not in (E2E / "e2e_plan_extract/case_names.py").read_text(),
+_NAMES = next((f for f in (E2E_RUN / "e2e_plan_extract/common/case_names.py", E2E_RUN / "e2e_plan_extract/case_names.py")
+               if f.exists()), None)
+needs_names = pytest.mark.skipif(_NAMES is None or "def case_folder" not in _NAMES.read_text(),
                                  reason="e2e checkout without three-field case folders")
 
 
