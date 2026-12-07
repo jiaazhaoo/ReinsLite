@@ -1,9 +1,9 @@
-# systemd --user timer: read the provider bills ([bills] in config.toml) once a day
+# systemd --user timer: read the provider bills ([bills] in config.toml) every 3 hours (today so far + the last [bills] days)
 [Unit]
 Description=pull provider bills into the spend register
 
 [Timer]
-OnCalendar=*-*-* 06:20:00
+OnCalendar=*-*-* 00/3:20:00
 Persistent=true
 
 [Install]

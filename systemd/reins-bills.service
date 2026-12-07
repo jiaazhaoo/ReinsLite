@@ -1,4 +1,4 @@
-# systemd --user unit, run by reins-bills.timer: reins spend pull (the last [bills] days complete days of every
+# systemd --user unit, run by reins-bills.timer: reins spend pull (today so far + the last [bills] days complete days of every
 # provider configured in $REINS_HOME/config.toml; a day pulled again replaces its earlier rows).
 [Unit]
 Description=reins provider bill pull (RunPod, AWS, Cloudflare)
