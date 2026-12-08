@@ -8,7 +8,8 @@ pool1's pool-share check, run in the candidate's worktree (the current directory
   pool share  benchmark/pool1_share/check.py (frozen whole packages, judging modules only, no GPU, no paid call):
               cases whose pool differs from the snapshot's baseline -- reported (soft); a change that moves cases
               needs the user's look before it is merged (user 2026-12-03), the gate prints which moved where.
-              A candidate without the check (cut before it) or --no-share: not run, recorded as skipped.
+              A candidate without the check (cut before it), --no-share, or REINS_GATE_SKIP=pool_share
+              (`reins dev finish V --skip-tier pool_share --why '...'`, user 2026-12-08): not run, recorded as skipped.
 
 Writes reins' module-gate JSON to --out (gate.py passes $REINS_GATE_OUT). Exit 0 when the hard metrics hold.
 It replaces benchmark/judge_hmlr/gate.py, which scored the AI judges -- code the repo no longer keeps at its top level.
@@ -68,8 +69,8 @@ def main() -> int:
     metrics = {"units_failed": {"value": failed, "base": 0, "better": "lower", "hard": True},
                "units_passed": {"value": passed, "base": None, "better": "higher", "hard": False}}
     skipped = None
-    if a.no_share:
-        skipped = "pool-share check not run (--no-share)"
+    if a.no_share or os.environ.get("REINS_GATE_SKIP") == "pool_share":
+        skipped = "pool-share check not run (" + ("--no-share" if a.no_share else "--skip-tier pool_share") + ")"
     else:
         changed, detail = share()
         if changed is None:
