@@ -28,7 +28,8 @@ class Lines(unittest.TestCase):
         git(self.repo, "init", "-q", "-b", "main"); git(self.repo, "config", "user.email", "t@t"); git(self.repo, "config", "user.name", "t")
         (self.repo / "reins.toml").write_text(
             'project = "p"\n[dev]\ngate = "false"\nline_gate = "test -f old.txt"\nrelease_prefix = "qa"\n'
-            '[modules.m]\nabout = "a module"\nfiles = ["*.txt"]\n')
+            '[modules.m]\nabout = "a module"\nfiles = ["*.txt"]\nprompts = ["ask"]\n'
+            '[prompts.ask]\nfile = "new.txt"\n')   # main's prompt file: the line's tree has none
         (self.repo / "old.txt").write_text("v1\n")
         git(self.repo, "add", "-A"); git(self.repo, "commit", "-qm", "init")
         git(self.repo, "tag", "-a", "qa-20261203-3", "-m", "old release")
