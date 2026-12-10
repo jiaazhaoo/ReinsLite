@@ -42,6 +42,14 @@ post_release = "python3 tools/release_publish.py --tag $REINS_RELEASE"
 # legacy/tools/dev/dev.py is replaced by reins dev start / finish / release; only `dev.py list` still runs (read-only)
 blocked_tools = ["tools/dev/dev.py", "legacy/tools/dev/dev.py"]
 
+# maintenance line autoref (user 2026-12-10: 我就是要最最新的autoref的技术成果和进展，一点都不想丢失): AutoRef runs
+# only from the qa-20261203-3 tree (main keeps input + pool1 since 2026-12-07 and its legacy/ does not import). Work on
+# it: reins dev start georef SUFFIX --about ... --line autoref (the line was cut from qa-20261203-3); finish merges into
+# line/autoref, never main; reins dev release --line autoref tags autoref-YYYYMMDD-N, trees e2e-plan-extract-rel-autoref-...
+# (never qa-*: tools/update.sh installs the newest qa-* tag). Its gate: the word police + that tree's own unit tests.
+[dev.lines.autoref]
+gate = "python3 $REINS_ADAPTER/no_reins.py && python3 /env/code/standards/vocab/check.py diff --base line/autoref && python3 -m pytest -q -p no:cacheprovider tests"
+
 [dev.upstream]
 # a change to these files can change every output after it: it needs the pipeline tier on an idle GPU (~1.5 h),
 # or reins dev finish VERSION --skip-tier upstream --why '...' (recorded)
