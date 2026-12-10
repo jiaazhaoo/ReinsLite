@@ -413,7 +413,9 @@ def finish(con, version: str, skip_tier: str | None = None, why: str | None = No
         evidence += f"; pushed to {pushed['remote']}" if pushed["ok"] else f"; push to {pushed['remote']} FAILED: {pushed['error']}"
     from . import artifacts
     head = git(wt, "rev-parse", "--short", "HEAD")
-    arts = artifacts.scan(con, wt, cfg, head)                       # prompt / model versions as this candidate has them
+    # prompt / model versions as this candidate has them; a maintenance line keeps an older tree, which the project's
+    # artifact paths (they describe main) do not fit: nothing is pinned for it
+    arts = {} if line else artifacts.scan(con, wt, cfg, head)
     mine = (cfg.get("modules", {}).get(row["module"], {}))
     pinned = [arts[f"prompt:{p}"] for p in mine.get("prompts", []) if f"prompt:{p}" in arts] + \
              [arts[f"model:{m}"] for m in mine.get("models", []) if f"model:{m}" in arts] + \
