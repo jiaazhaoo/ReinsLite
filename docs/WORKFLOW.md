@@ -88,6 +88,12 @@ reins dev start → 改代码 → pilot 批次（问题 case）→ eval 批次�
 **同步到 GitHub（2026-10-20）**：项目 `reins.toml` 的 `[dev]` 写 `push = "origin"` 后，`reins dev finish` 推 main，`reins dev release` 推 main 和 release tag，
 watchdog 每 6 小时补推一次（网断时的合并、手打的 tag）。从不强推：远端有本地没有的提交 = 推送失败，发 action 通知，修好后 `reins dev sync`。
 
+**维护线（2026-12-10）**：项目里 main 已经不再运行的部分（e2e 的 AutoRef：main 从 12-07 起只管 input + pool1，AutoRef 只能从
+qa-20261203-3 的树运行），在一条维护线上继续改。`reins dev start MODULE SUFFIX --about ... --line NAME --base TAG`
+第一次从发布 tag 切出 `line/NAME`，以后只写 `--line NAME`；`reins dev finish` 合并进 `line/NAME`，从不进 main，门禁用
+`[dev.lines.NAME] gate`（或 `[dev] line_gate`）；`reins dev release --line NAME` 打 `NAME-YYYYMMDD-N`，不用项目的发布前缀
+（e2e 的 `tools/update.sh` 装最新的 `qa-*`，维护线发布不会被当成最新版装上），也不跑 post_release。`reins dev sync` 一起推维护线和它的 tag。
+
 **权重放到机器以外（2026-10-20）**：项目 `reins.toml` 写 `[weights_store]`（`kind = "hf"` 私有模型仓库，或 `kind = "dir"` 挂载盘），
 `origin = "trained"` 的权重每个登记版本上传一份：同一用途的模型一个文件夹（名字在 `[weights_store.folders]` 起，要看得出模型干什么），
 文件夹里每版一个 `vN/`（文件 + 带 sha256 的 manifest），文件夹 README 列出各版本、当前版本和指标；`index.json` 给机器读；

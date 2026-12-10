@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import re
 import os
 import time
 import subprocess
@@ -132,9 +133,14 @@ def adopt(con, worktree: Path, module: str, suffix: str, about: str, files: list
 
 def start(con, repo: Path, module: str, suffix: str, about: str, from_batch: str | None = None,
           cases: list[str] | None = None, files: list[str] | None = None, overlap_ok: str | None = None,
-          issue: int | None = None) -> dict:
+          issue: int | None = None, line: str | None = None, base: str | None = None) -> dict:
     cfg = project_cfg(repo)
     bad = forbidden_in_history(cfg, suffix, about)
+    start_ref = "main"
+    if line:
+        start_ref = line_branch(repo, cfg, line, base)
+    elif base:
+        raise ReinsError("--base needs --line NAME: a maintenance line is cut from the tag once and named")
     if bad:
         raise ReinsError(f"{', '.join(bad)}: this project keeps these words out of its history ([dev] history_forbid); "
                          "say it another way in the suffix and --about")
@@ -160,6 +166,8 @@ def start(con, repo: Path, module: str, suffix: str, about: str, from_batch: str
         raise ReinsError("overlaps other work: " + "; ".join(ov) + ". Agree an order, or pass --overlap-ok 'why' (recorded)")
     pins = {"files": files, "from_batch": from_batch, "pilot_cases": cases or [], "forked_from_session": session(),
             "overlap_ok": overlap_ok, "issue": issue}
+    if line:
+        pins["line"] = line
     version = modules.new(con, module, suffix, about, repo, pins)
     if issue is not None:
         from . import issues
@@ -181,14 +189,44 @@ def start(con, repo: Path, module: str, suffix: str, about: str, from_batch: str
                 inbox.send(con, wt_owner or other["session"], f"{version} also changes files of your {other['version']}",
                            f"{', '.join(ov[:5])}" + (f"; reason given: {overlap_ok}" if overlap_ok else "")
                            + ". Agree an order; the second to finish rebases.")
-    git(repo, "worktree", "add", "-b", branch, str(wt), "main")
+    git(repo, "worktree", "add", "-b", branch, str(wt), start_ref)
     with tx(con):
         con.execute("UPDATE module_version SET worktree=?, branch=?, commit_sha=? WHERE version=?",
-                    (str(wt), branch, git(repo, "rev-parse", "main"), version))
+                    (str(wt), branch, git(repo, "rev-parse", start_ref), version))
     leases.acquire(con, f"worktree:{wt}", f"develop {version}")
     modules.note(con, version, "worktree", str(wt))
     return {"version": version, "worktree": str(wt), "branch": branch, "warnings": warnings,
-            "pilot_cases": cases or []}
+            "pilot_cases": cases or [], "line": line, "from": start_ref}
+
+
+LINE_NAME = re.compile(r"^[a-z][a-z0-9]{1,30}$")
+
+
+def line_branch(repo: Path, cfg: dict, line: str, base: str | None = None) -> str:
+    """A maintenance line (2026-12-10): a branch line/<NAME> cut once from a release tag, for a part of the project that
+    main no longer runs (e2e: AutoRef lives on in the qa-20261203-3 tree, main keeps only input + pool1). Candidates
+    branch from it, finish merges into it (never main), release tags it NAME-YYYYMMDD-N -- never the project's release
+    prefix, so machines that install the newest release never take a line release by mistake."""
+    if not LINE_NAME.match(line or ""):
+        raise ReinsError(f"line name {line!r}: lower-case letters and digits, 2-31, starting with a letter")
+    prefix = (cfg.get("dev") or {}).get("release_prefix") or f"rel-{cfg['project']}"
+    if line == prefix or line.startswith(prefix):
+        raise ReinsError(f"line name {line!r} would look like the project's own releases ({prefix}-*)")
+    br = f"line/{line}"
+    have = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "-q", f"refs/heads/{br}"],
+                          capture_output=True, text=True).returncode == 0
+    if have:
+        if base:
+            root = git(repo, "rev-parse", f"{base}^{{commit}}")
+            if subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", root, br]).returncode:
+                raise ReinsError(f"{br} exists and does not grow from {base}; leave --base out to keep working on it")
+        return br
+    if not base:
+        raise ReinsError(f"no line {br} yet: cut it once with --base TAG (the release tag it grows from)")
+    if not git(repo, "tag", "-l", base):
+        raise ReinsError(f"--base {base}: no such tag")
+    git(repo, "branch", br, f"{base}^{{commit}}")
+    return br
 
 
 def module_gates(cfg: dict, module: str, changed: list[str]) -> list[tuple[str, dict]]:
@@ -310,15 +348,24 @@ def finish(con, version: str, skip_tier: str | None = None, why: str | None = No
     cfg = project_cfg(repo)
     if git(wt, "status", "--porcelain"):
         raise ReinsError(f"{wt} has uncommitted changes: commit them first")
-    r = subprocess.run(["git", *ident(cfg), "-C", str(wt), "merge", "--no-edit", "main"], capture_output=True, text=True)
+    line = json.loads(row["pins"] or "{}").get("line")
+    target = f"line/{line}" if line else "main"
+    r = subprocess.run(["git", *ident(cfg), "-C", str(wt), "merge", "--no-edit", target], capture_output=True, text=True)
     if r.returncode:
-        raise ReinsError(f"merging main into {row['branch']} conflicts; resolve in {wt}, commit, finish again")
+        raise ReinsError(f"merging {target} into {row['branch']} conflicts; resolve in {wt}, commit, finish again")
     gate_cmd = cfg.get("dev", {}).get("gate")
     up = cfg.get("dev", {}).get("upstream") or {}
-    base = git(repo, "merge-base", "main", row["branch"])
+    base = git(repo, "merge-base", target, row["branch"])
     changed = git(repo, "diff", "--name-only", base, row["branch"]).splitlines()
-    gated = module_gates(cfg, row["module"], changed)
-    if gated:
+    gated = [] if line else module_gates(cfg, row["module"], changed)
+    if line:
+        # a line keeps the tree of its tag: main's module gates and benchmarks do not fit it. [dev] line_gate (or
+        # [dev.lines.<NAME>] gate) is its gate; none set = the project gate
+        lg = ((cfg.get("dev") or {}).get("lines") or {}).get(line, {}).get("gate") or (cfg.get("dev") or {}).get("line_gate")
+        modules.note(con, version, "finish", f"line {line}: changed {len(changed)} files; gate {lg or gate_cmd}")
+        evidence = _run_gate(con, version, wt, lg or gate_cmd, skip_tier, why) if (lg or gate_cmd) else "no gate configured"
+        evidence = f"line {line}: " + evidence
+    elif gated:
         # module gates (2026-10-19): each module whose files changed is scored on its own benchmark by its own gate;
         # the module's gate is responsible for its downstream (re-run only the cases whose outputs changed). The
         # end-to-end [dev].gate / upstream pipeline tier is then not forced: it belongs to a release, not every change.
@@ -347,10 +394,20 @@ def finish(con, version: str, skip_tier: str | None = None, why: str | None = No
     bad = forbidden_in_history(cfg, msg)
     if bad:
         raise ReinsError(f"the merge message would carry {', '.join(bad)} ([dev] history_forbid): not merged")
-    r = subprocess.run(["git", *ident(cfg), "-C", str(repo), "merge", "--no-ff", "-m", msg, row["branch"]],
-                       capture_output=True, text=True)
+    if line:
+        tmp = repo.parent / f"{repo.name}-line-{line}-merge"
+        git(repo, "worktree", "remove", "--force", str(tmp), check=False)
+        git(repo, "worktree", "add", str(tmp), target)
+        try:
+            r = subprocess.run(["git", *ident(cfg), "-C", str(tmp), "merge", "--no-ff", "-m", msg, row["branch"]],
+                               capture_output=True, text=True)
+        finally:
+            git(repo, "worktree", "remove", "--force", str(tmp), check=False)
+    else:
+        r = subprocess.run(["git", *ident(cfg), "-C", str(repo), "merge", "--no-ff", "-m", msg, row["branch"]],
+                           capture_output=True, text=True)
     if r.returncode:
-        raise ReinsError(f"merge into main failed: {r.stderr[-400:]}")
+        raise ReinsError(f"merge into {target} failed: {r.stderr[-400:]}")
     pushed = sync(con, repo, cfg)                                  # [dev] push = "origin": publish the merge
     if pushed.get("remote"):
         evidence += f"; pushed to {pushed['remote']}" if pushed["ok"] else f"; push to {pushed['remote']} FAILED: {pushed['error']}"
@@ -367,7 +424,7 @@ def finish(con, version: str, skip_tier: str | None = None, why: str | None = No
         pins = json.loads(con.execute("SELECT pins FROM module_version WHERE version=?", (version,)).fetchone()[0])
         pins["artifacts"] = pinned
         con.execute("UPDATE module_version SET commit_sha=?, pins=? WHERE version=?",
-                    (git(repo, "rev-parse", "main"), json.dumps(pins, sort_keys=True), version))
+                    (git(repo, "rev-parse", target), json.dumps(pins, sort_keys=True), version))
         _unbind_sessions(con, version, row["module"])
     for name in pinned:
         if artifacts.get(con, name)["status"] == "candidate":
@@ -380,7 +437,7 @@ def finish(con, version: str, skip_tier: str | None = None, why: str | None = No
                 modules.describe_module(con, m, spec["about"])
             except ReinsError:
                 pass
-    for wf in (project_cfg(repo).get("workflows") or {}):          # the workflow follows production: new version if anything moved
+    for wf in ([] if line else (project_cfg(repo).get("workflows") or {})):          # the workflow follows production: new version if anything moved
         try:
             fr = artifacts.freeze_workflow(con, repo, project_cfg(repo), wf)
             evidence += f"; {fr['name']}" + (" (new)" if fr["new"] else "")
@@ -391,7 +448,7 @@ def finish(con, version: str, skip_tier: str | None = None, why: str | None = No
     git(repo, "worktree", "remove", "--force", str(wt), check=False)
     git(repo, "branch", "-d", row["branch"], check=False)
     leases.release(con, f"worktree:{wt}", force=True)
-    return {"version": version, "main": git(repo, "rev-parse", "--short", "main"), "evidence": evidence}
+    return {"version": version, "main": git(repo, "rev-parse", "--short", target), "into": target, "evidence": evidence}
 
 
 def _unbind_sessions(con, version: str, module: str) -> None:
@@ -412,12 +469,13 @@ def abandon(con, version: str, why: str) -> None:
         leases.release(con, f"worktree:{row['worktree']}", force=True)
 
 
-def release(con, repo: Path, note: str = "") -> dict:
+def release(con, repo: Path, note: str = "", line: str | None = None) -> dict:
     cfg = project_cfg(repo)
     project = cfg["project"]
     day = today()
+    src = line_branch(repo, cfg, line) if line else "main"
     with tx(con):
-        prefix = cfg.get("dev", {}).get("release_prefix") or f"rel-{project}"
+        prefix = line or cfg.get("dev", {}).get("release_prefix") or f"rel-{project}"
         taken = set(git(repo, "tag", "-l", f"{prefix}-{day}-*").split())
         taken |= {r[0] for r in con.execute("SELECT name FROM release WHERE name LIKE ?", (f"{prefix}-{day}-%",))}
         n = 1
@@ -427,7 +485,7 @@ def release(con, repo: Path, note: str = "") -> dict:
         bad = forbidden_in_history(cfg, note)
         if bad:
             raise ReinsError(f"the release note carries {', '.join(bad)} ([dev] history_forbid): say it another way")
-        git(repo, *ident(cfg), "tag", "-a", name, "-m", note or name, "main")
+        git(repo, *ident(cfg), "tag", "-a", name, "-m", note or name, src)
         wt = repo.parent / (f"{repo.name}-{name}" if name.startswith("rel-") else f"{repo.name}-rel-{name}")
         git(repo, "worktree", "add", "--detach", str(wt), name)
         subprocess.run(["chmod", "-R", "a-w", str(wt)], check=False)
@@ -435,7 +493,9 @@ def release(con, repo: Path, note: str = "") -> dict:
         if probe is not None and os.access(probe, os.W_OK):
             # /env is NTFS through fuseblk: chmod is accepted and ignored. The tree is protected by the hook alone.
             note = (note + "; " if note else "") + "filesystem ignores chmod: release tree guarded by the reins hook only"
-        versions = [r[0] for r in con.execute(
+        versions = [r[0] for r in con.execute("SELECT version FROM module_version v JOIN module m ON m.name=v.module"
+                    " WHERE m.project=? AND v.status='released' AND json_extract(v.pins, '$.line')=?", (project, line))] if line else \
+                   [r[0] for r in con.execute(
             "SELECT version FROM module_version v JOIN module m ON m.name=v.module WHERE m.project=? AND v.status='released'"
             " AND v.day || '-' || printf('%09d', v.seq) = (SELECT MAX(day || '-' || printf('%09d', seq)) FROM module_version x"
             " WHERE x.module=v.module AND x.status='released')", (project,))]
@@ -443,8 +503,8 @@ def release(con, repo: Path, note: str = "") -> dict:
                     " VALUES (?,?,?,?,?,?,?,?)", (name, project, git(repo, "rev-parse", name), str(wt), note,
                                                   json.dumps(versions), now(), session()))
     pushed = sync(con, repo, cfg)
-    return {"name": name, "worktree": str(wt), "versions": versions, "pushed": pushed,
-            "post_release": post_release(con, cfg, name, wt) if pushed.get("ok") else None}
+    return {"name": name, "worktree": str(wt), "versions": versions, "pushed": pushed, "line": line,
+            "post_release": post_release(con, cfg, name, wt) if pushed.get("ok") and not line else None}
 
 
 def post_release(con, cfg: dict, name: str, wt: Path) -> dict | None:
@@ -478,7 +538,10 @@ def sync(con, repo: Path, cfg: dict | None = None) -> dict:
         return {"remote": None, "ok": True, "skipped": "no [dev] push in reins.toml"}
     prefix = (cfg.get("dev") or {}).get("release_prefix") or f"rel-{cfg['project']}"
     tags = git(repo, "tag", "-l", f"{prefix}-*").split()
-    r = subprocess.run(["git", "-C", str(repo), "push", "-q", "--follow-tags", remote, "main",
+    lines = git(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/line/").split()
+    for lb in lines:                                               # maintenance lines and their releases (NAME-*)
+        tags += git(repo, "tag", "-l", f"{lb.split('/', 1)[1]}-*").split()
+    r = subprocess.run(["git", "-C", str(repo), "push", "-q", "--follow-tags", remote, "main", *lines,
                         *[f"refs/tags/{t}" for t in tags]], capture_output=True, text=True, timeout=600)
     out = {"remote": remote, "ok": r.returncode == 0, "tags": len(tags), "main": git(repo, "rev-parse", "--short", "main")}
     if r.returncode:

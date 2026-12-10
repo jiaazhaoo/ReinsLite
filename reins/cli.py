@@ -150,6 +150,8 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--files", help="space-separated globs this version touches"); x.add_argument("--repo")
     x.add_argument("--overlap-ok", help="why overlapping another candidate's files is fine (recorded)")
     x.add_argument("--issue", type=int, help="the issue this version fixes; its cases become the pilot set")
+    x.add_argument("--line", help="maintenance line NAME: branch from line/NAME (finish merges into it, never main)")
+    x.add_argument("--base", help="with --line, the first time: the release tag the line is cut from")
     x = d.add_parser("adopt", help="register an existing worktree as this session's candidate version")
     x.add_argument("worktree", type=Path); x.add_argument("module"); x.add_argument("suffix"); x.add_argument("--about", required=True)
     x.add_argument("--files"); x.add_argument("--overlap-ok")
@@ -157,6 +159,7 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--about", help="accepted for convenience: kept as a note on the version")
     x = d.add_parser("abandon"); x.add_argument("version"); x.add_argument("--why", required=True)
     x = d.add_parser("release"); x.add_argument("--note", default=""); x.add_argument("--repo")
+    x.add_argument("--line", help="tag the maintenance line line/NAME as NAME-YYYYMMDD-N (no post-release step)")
     x = d.add_parser("sync", help="push main and the release tags to [dev] push (finish and release do it too)")
     x.add_argument("--repo")
     x = d.add_parser("adopt-release"); x.add_argument("tag"); x.add_argument("--note", default=""); x.add_argument("--repo")
@@ -1045,7 +1048,7 @@ def _dev(con, args, cfg, cwd) -> int:
     if args.sub == "start":
         r = dev.start(con, repo, args.module, args.suffix, args.about, args.from_batch,
                       [c for c in (args.cases or "").split(",") if c], args.files.split() if args.files else None,
-                      args.overlap_ok, args.issue)
+                      args.overlap_ok, args.issue, args.line, args.base)
         for w in r["warnings"]:
             print(f"WARNING {w}", file=sys.stderr)
         print(f"{r['version']}\n  cd {r['worktree']}      # branch {r['branch']}")
@@ -1055,7 +1058,7 @@ def _dev(con, args, cfg, cwd) -> int:
         if getattr(args, "about", None):
             modules.note(con, args.version, "note", args.about[:500])
         r = dev.finish(con, args.version, args.skip_tier, args.why)
-        print(f"{r['version']} released; main {r['main']}\n  {r['evidence']}")
+        print(f"{r['version']} released; {r.get('into', 'main')} {r['main']}\n  {r['evidence']}")
     elif args.sub == "abandon":
         dev.abandon(con, args.version, args.why); print("abandoned")
     elif args.sub == "adopt":
@@ -1065,7 +1068,7 @@ def _dev(con, args, cfg, cwd) -> int:
     elif args.sub == "adopt-release":
         r = dev.adopt_release(con, repo, args.tag, args.note); print(f"{r['name']} ({r['commit']}) -> {r['worktree']}")
     elif args.sub == "release":
-        r = dev.release(con, repo, args.note)
+        r = dev.release(con, repo, args.note, args.line)
         print(f"{r['name']} -> {r['worktree']} (read-only)\n  contains: {', '.join(r['versions']) or 'no released module versions'}")
         if r["pushed"].get("remote"):
             print(f"  pushed to {r['pushed']['remote']}: " + ("ok" if r["pushed"]["ok"] else f"FAILED {r['pushed']['error']}"))
