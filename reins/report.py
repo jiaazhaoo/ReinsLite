@@ -417,13 +417,16 @@ def _cf() -> dict:
 
 def _env() -> dict:
     """wrangler's environment: with login_home set, its own login there (HOME), so this machine's other wrangler
-    projects keep theirs; the npm cache stays the user's."""
+    projects keep theirs; the npm cache stays the user's. wrangler reads XDG_CONFIG_HOME before HOME: when the user's
+    service manager sets it (it did from 2026-12-06), HOME alone sent wrangler to the user's own, expired login and
+    every push failed, so XDG_CONFIG_HOME goes into login_home as well."""
     env = dict(_os.environ)
     h = _cf()["login_home"]
     if h:
         Path(h).mkdir(parents=True, exist_ok=True)
         env["NPM_CONFIG_CACHE"] = env.get("NPM_CONFIG_CACHE") or str(Path.home() / ".npm")
         env["HOME"] = str(Path(h).expanduser())
+        env["XDG_CONFIG_HOME"] = str(Path(h).expanduser() / ".config")
     return env
 
 
