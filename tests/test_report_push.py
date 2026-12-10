@@ -92,5 +92,26 @@ class PushSkipsUnchanged(unittest.TestCase):
         self.assertLessEqual(len(self.writes), 2 * 25)  # hourly refreshes only, vs 576 before
 
 
+
+
+class WranglerUsesItsOwnLogin(unittest.TestCase):
+    """With login_home set, wrangler must find that login even when the service manager sets XDG_CONFIG_HOME
+    (wrangler reads it before HOME): from 2026-12-06 every push read the user's own expired login and failed."""
+
+    def test_xdg_config_home_points_into_login_home(self):
+        home = Path(tempfile.mkdtemp())
+        with mock.patch.object(report, "_cf", return_value={"login_home": str(home)}), \
+                mock.patch.dict("os.environ", {"XDG_CONFIG_HOME": "/home/someone/.config", "HOME": "/home/someone"}):
+            env = report._env()
+        self.assertEqual(env["HOME"], str(home))
+        self.assertEqual(env["XDG_CONFIG_HOME"], str(home / ".config"))
+
+    def test_without_login_home_the_environment_is_left_alone(self):
+        with mock.patch.object(report, "_cf", return_value={"login_home": ""}), \
+                mock.patch.dict("os.environ", {"XDG_CONFIG_HOME": "/home/someone/.config"}):
+            env = report._env()
+        self.assertEqual(env["XDG_CONFIG_HOME"], "/home/someone/.config")
+
+
 if __name__ == "__main__":
     unittest.main()
