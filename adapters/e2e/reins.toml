@@ -73,7 +73,10 @@ probe = "python3 /env/code/e2e-plan-extract-rel-qa-20261203-3/tools/qa_status.py
 programs = ["run_local_qa.sh", "run_rework.sh", "boundary_lab.py", "qa_judge.py", "case_classify.py", "noplan_reader.py",
             "vlm_crops.py", "vet_crops.py", "qa_input_polygon.py", "e2e_plan_extract.georef.batch",
             "e2e_plan_extract.georef.read_vlm", "e2e_plan_extract.georef.ocr_rotated",
-            "e2e_plan_extract.s3_georef.batch", "e2e_plan_extract.s3_georef.read_vlm", "e2e_plan_extract.s3_georef.ocr_rotated"]
+            "e2e_plan_extract.s3_georef.batch", "e2e_plan_extract.s3_georef.read_vlm", "e2e_plan_extract.s3_georef.ocr_rotated",
+            # AutoRef in pool1 since 2026-12-14 (pool1/ref/autoref; pool1 run starts it, or reins run ... run.py W)
+            "e2e_plan_extract.pool1.ref.autoref.run", "e2e_plan_extract.pool1.ref.autoref.batch",
+            "e2e_plan_extract.pool1.ref.autoref.read_vlm", "e2e_plan_extract.pool1.ref.autoref.ocr_rotated"]
 # legacy/tools/run_local_qa.sh reports these stages through $E2E_STAGE_HOOK (stage_hook.py here): open a batch with
 #   --stage prepare --stage plan_crop=V --stage georef=V --stage trace=V --stage check=V:paid
 # and start it with  reins run BATCH --self-staged -- legacy/tools/run_local_qa.sh EVAL_DIR
@@ -234,15 +237,15 @@ mem_free_pct = 40    # RAM available before a restart
 # (SIGSTOP) a matching process until its claim fits the machine budget, production before experiments. Numbers are
 # starting points: reins measures every run and asks max(declared, 1.1 x measured peak) from then on.
 [resources.ocr_rotated]
-match = "s3_georef\\.ocr_rotated"
+match = "(s3_georef|pool1\\.ref\\.autoref)\\.ocr_rotated"   # old release trees | pool1/ref since 2026-12-14
 gpu_gb = 8                 # measured 2026-10 (two at once were killed)
 mem_gb = 4
 [resources.read_vlm]
-match = "s3_georef\\.read_vlm"
+match = "(s3_georef|pool1\\.ref\\.autoref)\\.read_vlm"
 gpu_gb = 10.5              # 10.2 GB at the 2026-11-03 kill
 mem_gb = 3
 [resources.georef]
-match = "s3_georef\\.batch"
+match = "(s3_georef|pool1\\.ref\\.autoref)\\.batch"
 gpu_gb = 12                # the whole step 9: 0.70 x 16.3 GB + CUDA contexts; each shard holds 1/E2E_GPU_PROCS
 split_env = "E2E_GPU_PROCS"
 mem_gb = 10                # per shard: 9.6 GB RSS at the 2026-11-04 04:53 kill
@@ -259,7 +262,7 @@ match = "s2_extract/vlm_crops\\.py"
 gpu_gb = 12
 mem_gb = 6
 [resources.plot_seg]
-match = "s3_trace/seg_trace\\.py"
+match = "(s3_trace|pool1/ref/autoref)/seg_trace\\.py"
 gpu_gb = 4
 mem_gb = 4
 [resources.judge]
@@ -299,7 +302,7 @@ mem_gb = 8.0
 
 [modules.georef]
 about = "把图纸放到地图上：读路名、比例、门牌号，配准到 EPSG:27700（第 6-10 步）"
-files = ["legacy/e2e_plan_extract/s3_georef/*"]
+files = ["e2e_plan_extract/pool1/ref/autoref/*"]                  # pool1/ref since 2026-12-14 (was legacy/ s3_georef)
 prompts = ["roads_scale"]
 models = ["local_vlm"]
 weights = ["minima_loftr", "qwen_vl", "ppocr_det", "ppocr_rec"]
@@ -308,7 +311,7 @@ tools = ["rotated_ocr", "scale_text", "read_vlm", "georef_batch", "plan_pose", "
 
 [modules.trace]
 about = "沿申请人画的红线描出多边形（第 11 步）"
-files = ["legacy/e2e_plan_extract/s3_trace/*"]
+files = ["legacy/e2e_plan_extract/s3_trace/*", "e2e_plan_extract/pool1/ref/autoref/seg_trace.py"]
 prompts = ["locate", "house_number"]
 models = ["local_vlm"]
 weights = ["qwen_vl"]
@@ -334,7 +337,7 @@ tools = ["case_classify", "rule_classifiers", "qa_input_polygon", "redline_agree
 
 [modules.redraw]
 about = "DrawPolygon 机器出图：图纸上的红线圈经配准放到地图上、贴合 OS MasterMap 地块，得到每个 case 的机器多边形和置信档 A-D，与交付多边形并排（第 13 步，只作证据和修改建议，不改任何判定）"
-files = ["legacy/e2e_plan_extract/s4_verify/redraw.py"]
+files = ["e2e_plan_extract/pool1/ref/refpolygon/*"]              # RefPolygon, pool1/ref since 2026-12-14
 tools = ["redraw"]
 
 # [modules.review] retired 2026-11-19: the review page (server.py, index.html, db.py, queues.py) moved to web-app
@@ -419,7 +422,7 @@ title = "选槽位"
 about = "分别为 site 槽和 location 槽挑最合适的裁图（第 4 步）"
 
 [prompts.roads_scale]
-file = "legacy/e2e_plan_extract/s3_georef/read_vlm.py"
+file = "e2e_plan_extract/pool1/ref/autoref/read_vlm.py"
 symbol = "Q"
 title = "读路名比例"
 about = "读出图上的路名（带框）和比例尺（第 8 步）"
@@ -769,47 +772,47 @@ title = "裁图筛选"
 about = "按分数和模型判断留弃裁图；SIFT 找重复图纸；红线优先排序"
 
 [tools.rotated_ocr]
-files = ["legacy/e2e_plan_extract/s3_georef/ocr_rotated.py"]
+files = ["e2e_plan_extract/pool1/ref/autoref/ocr_rotated.py"]
 title = "16 角度 OCR"
 about = "每张图纸转 16 个角度做 OCR，去重后一图一个 JSON"
 
 [tools.scale_text]
-files = ["legacy/e2e_plan_extract/s3_georef/scale_text.py"]
+files = ["e2e_plan_extract/pool1/ref/autoref/scale_text.py"]
 title = "比例尺解析"
 about = "读印刷的 1:N 比例，换算米每像素"
 
 [tools.read_vlm]
-files = ["legacy/e2e_plan_extract/s3_georef/read_vlm.py"]
+files = ["e2e_plan_extract/pool1/ref/autoref/read_vlm.py"]
 title = "模型读路名"
 about = "OCR 漏掉的路名和比例让本地模型读"
 
 [tools.georef_batch]
-files = ["legacy/e2e_plan_extract/s3_georef/batch.py"]
+files = ["e2e_plan_extract/pool1/ref/autoref/batch.py"]
 title = "配准调度"
 about = "把每张图纸放上地图，跑验收闸门，出对照图"
 
 [tools.plan_pose]
-files = ["legacy/e2e_plan_extract/s3_georef/plan.py"]
+files = ["e2e_plan_extract/pool1/ref/autoref/plan.py"]
 title = "路名匹配定姿"
 about = "OCR 路名对真实道路；初始位置、旋转、比例；底图切片给 MINIMA"
 
 [tools.names_locate]
-files = ["legacy/e2e_plan_extract/s3_georef/names_locate.py"]
+files = ["e2e_plan_extract/pool1/ref/autoref/names_locate.py"]
 title = "路口定位"
 about = "用路名交叉口定位图纸，可推翻地理编码"
 
 [tools.road_fit]
-files = ["legacy/e2e_plan_extract/s3_georef/road_fit.py"]
+files = ["e2e_plan_extract/pool1/ref/autoref/road_fit.py"]
 title = "沿路拟合"
 about = "把路名标签贴到对应道路上（ICP）"
 
 [tools.house_numbers]
-files = ["legacy/e2e_plan_extract/s3_georef/labels.py"]
+files = ["e2e_plan_extract/pool1/ref/autoref/labels.py"]
 title = "门牌号拟合"
 about = "门牌号对 OS Places 点，RANSAC 求相似变换"
 
 [tools.minima_sliding]
-files = ["legacy/e2e_plan_extract/s3_georef/sliding.py"]
+files = ["e2e_plan_extract/pool1/ref/autoref/sliding.py"]
 title = "MINIMA 滑窗"
 about = "按角度和比例滑窗配准（从 GeoPlanAgent 搬入）"
 
@@ -880,7 +883,7 @@ title = "本地判定"
 about = "对交付多边形给出对 / 错 / 待审 / 退回"
 
 [tools.redraw]
-files = ["legacy/e2e_plan_extract/s4_verify/redraw.py"]
+files = ["e2e_plan_extract/pool1/ref/refpolygon/redraw.py"]
 title = "机器出图"
 about = "红线圈 + 配准 + 贴合 OS 地块 -> 机器多边形，置信档 A-D（529 个已知正确多边形上实测），与交付多边形的关系 same / close / differs"
 
