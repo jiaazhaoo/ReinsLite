@@ -250,8 +250,20 @@ gpu_gb = 12                # the whole step 9: 0.70 x 16.3 GB + CUDA contexts; e
 split_env = "E2E_GPU_PROCS"
 mem_gb = 10                # per shard: 9.6 GB RSS at the 2026-11-04 04:53 kill
 [resources.yolo_plans]
-match = "s2_extract/yolo_plans\\.py"
+# ExtPlan: old release trees | pool1/plan/extplan since 2026-12-07 (until 2026-12-14 only the old path matched: pool1's
+# ExtPlan ran unclaimed and the watchdog killed a claimed AutoRef shard beside it, sheffield-wp3-experiment-20261214-6)
+match = "(s2_extract|pool1/plan/extplan)/yolo_plans\\.py"
 gpu_gb = 4
+mem_gb = 4
+[resources.outline]
+# ExtPlan's three-model outline (v5 seg + HiSup per plan; pool1 runs up to 4 shards) and AutoRef's prepare
+match = "(s3_trace|pool1/plan/extplan)/select_all\\.py"
+gpu_gb = 3                 # starting point; reins learns the real peak
+mem_gb = 4
+[resources.pose]
+# north-up + scale models: AutoRef's hints (pose_models hints) and pool1's PlanPose
+match = "pose_models hints|e2e_plan_extract\\.pool1 PlanPose"
+gpu_gb = 3                 # starting point; reins learns the real peak
 mem_gb = 4
 [resources.stage_a]
 match = "stage_a_batch\\.py"
