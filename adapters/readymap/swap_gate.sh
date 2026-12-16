@@ -13,7 +13,7 @@ CAND=${1:?candidate worktree}
 L=${READYMAP_SLOT:-/data/tmp/readymap/load400k-slot3}
 MAIN_REPO=${READYMAP_REPO:-/env/code/readymap}
 [ -d "$L" ] && [ -f "$L/env.sh" ] || { echo "swap gate: no test slot at $L: skipped"; exit 0; }
-[ -n "${SWAP_GATE_LOCKED:-}" ] || exec env SWAP_GATE_LOCKED=1 flock -w 3600 "$L/.gate.lock" "$0" "$@"
+[ -n "${SWAP_GATE_LOCKED:-}" ] || exec env SWAP_GATE_LOCKED=1 flock -w 3600 "$L/.gate.lock" bash "$0" "$@"
 export LOADDB=readymap_load40k; source "$L/env.sh"
 BASE=$(git -C "$MAIN_REPO" rev-parse --short main); NEWR=$(git -C "$CAND" rev-parse --short HEAD)
 [ "$BASE" != "$NEWR" ] || NEWR="$NEWR-c"
