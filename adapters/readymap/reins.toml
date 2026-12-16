@@ -26,7 +26,7 @@ history_forbid = ["reins"]
 # the Go rewrite (user 2026-11-28: 开始全部重构用go): qa/go is built, vetted and tested too once it exists
 # then the real release swap on the test slot (2026-12-16, two live release failures in the swap): swap_gate.sh swaps
 # main up and the candidate over it, with the shadow compare; ~1-2 min, skipped where there is no slot
-gate = "python3 /env/code/standards/vocab/check.py diff && python3 -m unittest discover -s qa/tests && python3 -m pytest -q qa/review/tests && { [ ! -d qa/inbox/tests ] || python3 -m pytest -q qa/inbox/tests; } && { [ ! -d qa/go ] || (cd qa/go && go vet ./... && go test ./...); } && /env/code/ReinsLite/adapters/readymap/swap_gate.sh \"$PWD\""
+gate = "python3 /env/code/standards/vocab/check.py diff && python3 -m unittest discover -s qa/tests && python3 -m pytest -q qa/review/tests && { [ ! -d qa/inbox/tests ] || python3 -m pytest -q qa/inbox/tests; } && { [ ! -d qa/go ] || (cd qa/go && go vet ./... && go test ./...); } && bash /env/code/ReinsLite/adapters/readymap/swap_gate.sh \"$PWD\""
 
 [run]
 work_dirs = ["/data/lab/projects/qa-cloud/runs/{batch}"]
