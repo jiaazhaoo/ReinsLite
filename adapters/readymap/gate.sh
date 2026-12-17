@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# gate.sh CAND_WORKTREE: ReadyMap's merge gate, by tier (2026-12-17, user: 上线流程太变态了 -- a one-line page fix waited as
+# long as a database migration). The tier comes from the files the candidate changes (qa/deploy/change_tier.py in the
+# candidate, against main; never chosen by a person; a file no rule knows = tier 3). Checks are aimed, not fewer:
+#
+#   every tier  the word check, the unit tests (qa/tests, qa/review/tests, qa/inbox/tests)
+#   tier 1      pages only: each changed page opened in headless Chromium, main's version and the candidate's, on a review
+#               server of this run's own copy of the test database; a script error main's page does not have = red.
+#               No Go tests (no Go changed: main's passed).
+#   tier 2      programs: Go vet + tests; the release swap on a copy of the test database (swap_gate.sh), every person's
+#               reads compared old vs new -- skipped when the review server's program does not change (nothing to
+#               swap; the release does not swap it either)
+#   tier 3      the database: Go vet + tests; the full swap on a fresh copy of the kept test database with the
+#               candidate's new SQL applied while main's server runs on it; every read compared
+#
+# The per-person compare is evidence here only: the copy is frozen (nobody writes to it), so any difference comes from
+# the code. The live release does not compare (user 2026-12-17); it keeps the old server running and watches the new.
+#
+# Gates run side by side: each swap has its own database copy and ports (swap_gate.sh). A candidate without
+# change_tier.py (branched before it existed) is tier 3.
+set -uo pipefail
+# run from a private copy: a merge that rewrites this file while a gate runs must not change the running gate (bash
+# reads a script as it goes; 2026-12-17 a gate died on "e: command not found" after its file was rewritten)
+if [ -z "${GATE_SH_SELF:-}" ]; then
+  c=$(mktemp /tmp/readymap-gate-XXXXXX.sh); cp "$0" "$c"
+  GATE_SH_HERE=$(cd "$(dirname "$0")" && pwd) GATE_SH_SELF=$c exec bash "$c" "$@"
+fi
+trap 'rm -f "$GATE_SH_SELF"' EXIT
+CAND=${1:?candidate worktree}
+HERE=$GATE_SH_HERE
+cd "$CAND" || exit 1
+t0=$(date +%s)
+step() { echo "gate: $1 ($(( $(date +%s) - t0 )) s)"; }
+python3 /env/code/standards/vocab/check.py diff || exit 1
+if [ -f qa/deploy/change_tier.py ]; then
+  python3 qa/deploy/change_tier.py --base main --ref HEAD --json > /tmp/gate-tier-$$.json || { echo "gate: change_tier.py failed"; exit 1; }
+else
+  echo '{"tier": 3, "files": [], "review_changes": true, "review_page": true, "shadow_reads": "", "shadow_all": true}' > /tmp/gate-tier-$$.json
+fi
+tj() { python3 -c "import json; v=json.load(open('/tmp/gate-tier-$$.json'))['$1']; print(str(v).lower() if isinstance(v,bool) else (' '.join(v) if isinstance(v,list) else v))"; }
+TIER=$(tj tier); REVIEW_CHANGES=$(tj review_changes)
+FILES=$(python3 -c "import json; print(' '.join(f['file'] for f in json.load(open('/tmp/gate-tier-$$.json'))['files']))")
+rm -f /tmp/gate-tier-$$.json
+[ "$TIER" -ge 1 ] || TIER=1
+[ -f qa/deploy/change_tier.py ] && python3 qa/deploy/change_tier.py --base main --ref HEAD | sed 's/^/gate: /'
+echo "gate: tier $TIER"
+python3 -m unittest discover -s qa/tests -q 2>&1 | tail -3; [ "${PIPESTATUS[0]}" = 0 ] || { echo "gate: unit tests failed"; exit 1; }
+python3 -m pytest -q qa/review/tests 2>&1 | tail -2; [ "${PIPESTATUS[0]}" = 0 ] || { echo "gate: review tests failed"; exit 1; }
+if [ -d qa/inbox/tests ]; then python3 -m pytest -q qa/inbox/tests 2>&1 | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || { echo "gate: inbox tests failed"; exit 1; }; fi
+step "unit tests passed"
+if [ "$TIER" -ge 2 ] && [ -d qa/go ]; then
+  (cd qa/go && go vet ./... && go test ./... > /tmp/gate-go-$$.txt 2>&1) || { grep -v "^ok\|no test files" /tmp/gate-go-$$.txt | head -20; rm -f /tmp/gate-go-$$.txt; echo "gate: Go tests failed"; exit 1; }
+  rm -f /tmp/gate-go-$$.txt; step "Go vet + tests passed"
+fi
+case $TIER in
+  1)
+    PAGES=$(for f in $FILES; do case $f in qa/review/*.html|qa/gate/static/*) echo "$f";; esac; done | tr '\n' ' ')
+    if [ -z "${PAGES// }" ]; then step "no page changed (docs / tests only): nothing to open"; exit 0; fi
+    SWAP_GATE_PAGE=1 SWAP_GATE_PAGE_CMD="python3 $HERE/page_gate.py $CAND $PAGES" bash "$HERE/swap_gate.sh" "$CAND" || { echo "gate: page check failed"; exit 1; }
+    step "page check passed" ;;
+  2)
+    if [ "$REVIEW_CHANGES" != true ]; then
+      step "the review server's program does not change: no swap to try (the release does not swap it)"; exit 0
+    fi
+    bash "$HERE/swap_gate.sh" "$CAND" || exit 1
+    step "swap passed" ;;
+  *)
+    SQL=$(git log --reverse --diff-filter=A --format= --name-only main..HEAD -- 'qa/deploy/*.sql' | grep -vE 'undo|rollback|unswitch' | awk 'NF && !s[$0]++' | tr '\n' ' ')
+    SWAP_GATE_SQL="$SQL" SWAP_GATE_READS= bash "$HERE/swap_gate.sh" "$CAND" || exit 1
+    step "full swap passed${SQL:+ with $SQL}" ;;
+esac
