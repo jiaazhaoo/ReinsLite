@@ -3,21 +3,82 @@
 # two releases failed on live in the swap -- a readiness check the new review server could not pass, then a crash in
 # every reviewer's own list -- and neither was seen before the release).
 #
-# main's review program is swapped up as the live one (port 18122); the candidate's admin then does exactly what the live
-# release does (`admin swap -home H`, review servers started by $QA_REVIEW_CTL): build the view, start the candidate's
-# review server on the other port, wait for it to be ready, compare it with main's for every reviewer and leader (the swap's
-# shadow compare), and switch. Exit 0 only when the swap switched. Data: the slot's 40k database (synthetic cases,
-# held cases on no list included). No slot on this machine: skipped (exit 0, said so).
+# main's review program is swapped up as the live one; the candidate's admin then does exactly what the live release
+# does (`admin swap -home H`, review servers started by $QA_REVIEW_CTL): build the view, start the candidate's review
+# server on the other port, wait for it to be ready, compare it with main's for every reviewer and leader (the swap's
+# compare), and switch. Exit 0 only when the swap switched.
+#
+# Since 2026-12-17 (user: 上线流程太变态了) each run has its own copy of the kept test database and its own two ports,
+# so gates run side by side (no lock held for the whole run; only the copy is made under the slot's lock, ~1 s):
+#   - the kept database (readymap_load40k, the "template") follows main: the forward SQL files main added since its mark
+#     (public.gate_template) are applied to it first, under the lock, so a copy always starts where live is;
+#   - SWAP_GATE_SQL="FILE ..." (tier 3: the candidate's own new SQL, repo paths) are applied to the copy after main's
+#     server is up and before the candidate's swap -- the order of a live release;
+#   - SWAP_GATE_READS: the compare's reads (QA_SWAP_SHADOW_READS; empty = all of them);
+#   - SWAP_GATE_PAGE=1: no candidate swap -- the candidate's pages beside main's programs; the review server stays up and
+#     its port is written to $SWAP_GATE_PAGE_OUT for the page check (adapters/readymap/page_gate.py), which runs inside.
+# No slot on this machine: skipped (exit 0, said so).
 set -uo pipefail
+# run from a private copy: a merge that rewrites this file while a gate runs must not change the running gate (bash
+# reads a script as it goes; 2026-12-17 a gate died on "e: command not found" after its file was rewritten)
+if [ -z "${SWAP_GATE_SELF:-}" ]; then
+  c=$(mktemp /tmp/readymap-swapgate-XXXXXX.sh); cp "$0" "$c"
+  SWAP_GATE_HERE=$(cd "$(dirname "$0")" && pwd) SWAP_GATE_SELF=$c exec bash "$c" "$@"
+fi
+trap 'rm -f "$SWAP_GATE_SELF"' EXIT
 CAND=${1:?candidate worktree}
 L=${READYMAP_SLOT:-/data/tmp/readymap/load400k-slot3}
 MAIN_REPO=${READYMAP_REPO:-/env/code/readymap}
+TEMPLATE=${SWAP_GATE_TEMPLATE:-readymap_load40k}
+HERE=$SWAP_GATE_HERE
 [ -d "$L" ] && [ -f "$L/env.sh" ] || { echo "swap gate: no test slot at $L: skipped"; exit 0; }
-[ -n "${SWAP_GATE_LOCKED:-}" ] || exec env SWAP_GATE_LOCKED=1 flock -w 3600 "$L/.gate.lock" bash "$0" "$@"
-export LOADDB=readymap_load40k; source "$L/env.sh"
-BASE=$(git -C "$MAIN_REPO" rev-parse --short main); NEWR=$(git -C "$CAND" rev-parse --short HEAD)
-[ "$BASE" != "$NEWR" ] || NEWR="$NEWR-c"
-H=$(mktemp -d "$L/swapgate-XXXX"); trap '[ -n "${SWAP_GATE_KEEP:-}" ] && { cp "$H"/*.json "$H"/swap.err /tmp/ 2>/dev/null; }; [ -x "$H/ctl.sh" ] && { "$H/ctl.sh" stop 18121; "$H/ctl.sh" stop 18122; }; rm -rf "$H"' EXIT
+avail=$(free -g | awk '/^Mem:/{print $7}'); [ "${avail:-0}" -ge 6 ] || { echo "swap gate: only ${avail} GB of memory free (6 needed): not started"; exit 1; }
+export LOADDB=$TEMPLATE; source "$L/env.sh"
+ADM="${LDSN%/*}/postgres"
+COPY="readymap_gate_$$_$(date +%s)"
+BASE=$(git -C "$MAIN_REPO" rev-parse --short main); BASE_FULL=$(git -C "$MAIN_REPO" rev-parse main)
+NEWR=$(git -C "$CAND" rev-parse --short HEAD); [ "$BASE" != "$NEWR" ] || NEWR="$NEWR-c"
+forward() {   # forward SQL files (no undo / rollback / unswitch), oldest first by the commit that added them
+  git -C "$1" log --reverse --diff-filter=A --format= --name-only "$2" -- 'qa/deploy/*.sql' | grep -vE 'undo|rollback|unswitch' | awk 'NF && !s[$0]++'
+}
+# the kept database follows main, then this run's copy is made: both under the slot's lock (seconds)
+(
+  flock -w 1800 9 || { echo "swap gate: the slot's lock was not free within 30 min"; exit 1; }
+  psql "$LDSN" -XAtq -c "CREATE TABLE IF NOT EXISTS public.gate_template (main_sha text NOT NULL, at timestamptz NOT NULL DEFAULT now(), why text)" || exit 1
+  mark=$(psql "$LDSN" -XAtq -c "SELECT main_sha FROM public.gate_template ORDER BY at DESC LIMIT 1")
+  if [ -z "$mark" ] || ! git -C "$MAIN_REPO" cat-file -e "$mark^{commit}" 2>/dev/null; then
+    psql "$LDSN" -XAtq -c "INSERT INTO public.gate_template (main_sha, why) VALUES ('$BASE_FULL', 'first mark: the kept database taken as main')" || exit 1
+  elif [ "$mark" != "$BASE_FULL" ]; then
+    for f in $(forward "$MAIN_REPO" "$mark..$BASE_FULL"); do
+      git -C "$MAIN_REPO" cat-file -e "main:$f" 2>/dev/null || continue
+      git -C "$MAIN_REPO" show "main:$f" | psql "$LDSN" -X -q -1 -v ON_ERROR_STOP=1 > /tmp/swapgate-tpl-$$.txt 2>&1 || {
+        echo "swap gate: main's $f does not apply on the kept test database $TEMPLATE:"; tail -5 /tmp/swapgate-tpl-$$.txt
+        echo "Put it right by hand on $TEMPLATE, then: INSERT INTO public.gate_template (main_sha, why) VALUES ('$BASE_FULL', '...')"
+        rm -f /tmp/swapgate-tpl-$$.txt; exit 1; }
+      echo "swap gate: main's $f applied to the kept test database"
+    done
+    rm -f /tmp/swapgate-tpl-$$.txt
+    psql "$LDSN" -XAtq -c "INSERT INTO public.gate_template (main_sha, why) VALUES ('$BASE_FULL', 'rolled forward by a gate')" || exit 1
+  fi
+  for i in $(seq 1 60); do
+    psql "$ADM" -XAtq -c "CREATE DATABASE $COPY TEMPLATE $TEMPLATE STRATEGY FILE_COPY" 2>/dev/null && exit 0
+    sleep 5   # someone is connected to the kept database: a copy needs it idle
+  done
+  echo "swap gate: could not copy $TEMPLATE (in use for 5 min)"; exit 1
+) 9>>"$L/.gate.lock" || exit 1
+export LOADDB=$COPY; source "$L/env.sh"
+# two free ports of our own
+port_free() { ! ss -Hltn "sport = :$1" 2>/dev/null | grep -q .; }
+for i in $(seq 1 50); do P1=$(( 18200 + 2 * (RANDOM % 300) )); P2=$((P1 + 1)); port_free $P1 && port_free $P2 && break; done
+H=$(mktemp -d "$L/swapgate-XXXX")
+cleanup() {
+  rm -f "$SWAP_GATE_SELF"
+  [ -n "${SWAP_GATE_KEEP:-}" ] && { cp "$H"/*.json "$H"/swap.err /tmp/ 2>/dev/null; }
+  [ -x "$H/ctl.sh" ] && { "$H/ctl.sh" stop $P1; "$H/ctl.sh" stop $P2; }
+  rm -rf "$H"
+  psql "$ADM" -XAtq -c "DROP DATABASE IF EXISTS $COPY WITH (FORCE)" >/dev/null 2>&1
+}
+trap cleanup EXIT
 mkdir -p "$H/review" "$H/secrets" "$H/views"; cp -r "$L/home/secrets/." "$H/secrets/"
 release() {   # release SRC_DIR NAME: the review page files and the review + admin programs, as release.sh lays them out
   local src=$1 name=$2 r=$H/releases/$2
@@ -28,7 +89,7 @@ release() {   # release SRC_DIR NAME: the review page files and the review + adm
 B=$(mktemp -d "$L/swapgate-main-XXXX"); git -C "$MAIN_REPO" worktree add -q --detach "$B" main
 release "$B" "$BASE"; git -C "$MAIN_REPO" worktree remove --force "$B"
 release "$CAND" "$NEWR"
-# the case state the candidate expects (its live script, on the slot's database)
+# the case state the candidate expects (its live script, on this run's copy)
 PGUSER=load PGPASSWORD=$(cat "$L/.pgpw") bash "$CAND/qa/deploy/case_state_live_20261211.sh" --apply --local 55452 "$LOADDB" --max-io 60 > "$H/live.txt" 2>&1 \
   || { echo "swap gate: the case state script failed:"; tail -5 "$H/live.txt"; exit 1; }
 cat > "$H/ctl.sh" <<CTL
@@ -41,22 +102,43 @@ r=\$(readlink -f $H/app)
 QA_GEOS_LIB=/usr/lib/x86_64-linux-gnu/libgeos_c.so.1 QA_STORE=pg QA_SQL_DSN="$LDSN" BASEMAP_DSN="$LDSN" MALLOC_ARENA_MAX=2 \
   OS_WINDOW_API_URL= OS_API_KEY= GOMEMLIMIT=2GiB CASE_PREFIX= TILE_DIR=$L/tiles \
   setsid \$r/bin/review -listen 127.0.0.1:\$p -eval $H/view-\$p -review-dir $H/review -db $H/review/review.db -case \
-  -geos /usr/lib/x86_64-linux-gnu/libgeos_c.so.1 > $H/review-\$p.log 2>&1 < /dev/null & echo \$! > \$pf
+  -geos /usr/lib/x86_64-linux-gnu/libgeos_c.so.1 \${SWAP_GATE_INDEX:+-index \$SWAP_GATE_INDEX} > $H/review-\$p.log 2>&1 < /dev/null & echo \$! > \$pf
 CTL
 chmod +x "$H/ctl.sh"
-# main as the live server: main's own admin swaps it up (nothing live yet on 18121, so it starts on 18122)
-ln -s "releases/$BASE" "$H/app"; echo 18121 > "$H/review.active"
-QA_REVIEW_CTL=$H/ctl.sh QA_REVIEW_PORTS=18121,18122 QA_STORE=pg QA_HOME=$H QA_SQL_DSN="$LDSN" "$H/releases/$BASE/bin/admin" swap -home "$H" > "$H/boot.json" 2>&1
-[ "$(cat "$H/review.active")" = 18122 ] || { echo "swap gate: main itself did not swap up:"; head -c 400 "$H/boot.json"; echo; tail -5 "$H/review-18122.log"; exit 1; }
+admin() {   # admin REL ARGS...: that release's admin, as on the live server
+  local rel=$1; shift
+  QA_REVIEW_CTL=$H/ctl.sh QA_REVIEW_PORTS=$P1,$P2 QA_STORE=pg QA_HOME=$H QA_SQL_DSN="$LDSN" "$H/releases/$rel/bin/admin" "$@"
+}
+# tier 1: the candidate's pages beside main's programs (the very same Go: no program changed); the page check runs here
+if [ -n "${SWAP_GATE_PAGE:-}" ]; then
+  export SWAP_GATE_INDEX=$H/page.html; cp "$H/releases/$NEWR/review/index.html" "$SWAP_GATE_INDEX"
+  ln -s "releases/$NEWR" "$H/app"; echo $P1 > "$H/review.active"
+  admin "$NEWR" swap -home "$H" > "$H/boot.json" 2>&1
+  [ "$(cat "$H/review.active")" = $P2 ] || { echo "swap gate: the review server did not come up:"; head -c 400 "$H/boot.json"; echo; tail -5 "$H/review-$P2.log"; exit 1; }
+  echo "swap gate: review server on $P2 with the candidate's pages (main's programs)"
+  SWAP_GATE_PORT=$P2 SWAP_GATE_HOME=$H SWAP_GATE_MAIN_PAGE="$H/releases/$BASE/review/index.html" SWAP_GATE_CAND_PAGE="$H/releases/$NEWR/review/index.html" \
+    bash -c "${SWAP_GATE_PAGE_CMD:-true}"
+  exit $?
+fi
+# main as the live server: main's own admin swaps it up (nothing live yet on P1, so it starts on P2)
+ln -s "releases/$BASE" "$H/app"; echo $P1 > "$H/review.active"
+admin "$BASE" swap -home "$H" > "$H/boot.json" 2>&1
+[ "$(cat "$H/review.active")" = $P2 ] || { echo "swap gate: main itself did not swap up:"; head -c 400 "$H/boot.json"; echo; tail -5 "$H/review-$P2.log"; exit 1; }
+# tier 3: the candidate's own SQL on the copy, while main's server runs on it (the order of a live release)
+for f in ${SWAP_GATE_SQL:-}; do
+  [ -f "$CAND/$f" ] || continue
+  psql "$LDSN" -X -q -1 -v ON_ERROR_STOP=1 -f "$CAND/$f" > "$H/sql.txt" 2>&1 || { echo "swap gate: $f does not apply on the test database:"; tail -8 "$H/sql.txt"; exit 1; }
+  echo "swap gate: $f applied to this run's copy"
+done
 # the release: app moves to the candidate, its admin swaps as on the live server
 ln -sfn "releases/$NEWR" "$H/app"
 t0=$(date +%s)
-QA_REVIEW_CTL=$H/ctl.sh QA_REVIEW_PORTS=18121,18122 QA_STORE=pg QA_HOME=$H QA_SQL_DSN="$LDSN" "$H/releases/$NEWR/bin/admin" swap -home "$H" > "$H/swap.json" 2> "$H/swap.err"
+QA_SWAP_SHADOW_READS="${SWAP_GATE_READS:-}" admin "$NEWR" swap -home "$H" > "$H/swap.json" 2> "$H/swap.err"
 rc=$?; dt=$(( $(date +%s) - t0 ))
 active=$(cat "$H/review.active")
-python3 - "$H/swap.json" "$active" "$dt" "$BASE" "$NEWR" <<'PY'
+python3 - "$H/swap.json" "$active" "$dt" "$BASE" "$NEWR" "$P1" <<'PY'
 import json, sys
-p, active, dt, base, new = sys.argv[1:]
+p, active, dt, base, new, want = sys.argv[1:]
 try:
     d = json.load(open(p))
 except Exception as e:
@@ -66,13 +148,13 @@ if not isinstance(d, dict):
 sh = d.get("shadow") or {}
 if not isinstance(sh, dict):
     sh = {"skipped": str(sh)}
-if d.get("ok") and active == "18121":
-    print(f"swap gate: {base} -> {new} switched in {dt} s; shadow compare: {sh.get('people')} people, {sh.get('reads')} reads, "
-          f"{sh.get('seconds', 0):.0f} s{', skipped: ' + sh['skipped'] if sh.get('skipped') else ''}")
+if d.get("ok") and active == want:
+    print(f"swap gate: {base} -> {new} switched in {dt} s; compare: {sh.get('people')} people, {sh.get('reads')} reads, "
+          f"{sh.get('seconds', 0):.0f} s{', ' + sh['limited'] if sh.get('limited') else ''}{', skipped: ' + sh['skipped'] if sh.get('skipped') else ''}")
     sys.exit(0)
 print(f"swap gate: {base} -> {new} NOT switched ({dt} s): {d.get('error') or d}")
 sys.exit(1)
 PY
 ok=$?
-[ $ok = 0 ] || { echo "--- new review server log:"; grep -E "panic|error|review \(go\)" "$H/review-18121.log" | head -8 | cut -c1-240; }
+[ $ok = 0 ] || { echo "--- new review server log:"; grep -E "panic|error|review \(go\)" "$H/review-$P1.log" | head -8 | cut -c1-240; }
 exit $ok
