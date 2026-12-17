@@ -55,7 +55,8 @@ forward() {   # forward SQL files (no undo / rollback / unswitch), oldest first 
 (
   flock -w 1800 9 || { echo "swap gate: the slot's lock was not free within 30 min"; exit 1; }
   psql "$LDSN" -XAtq -c "CREATE TABLE IF NOT EXISTS public.gate_template (main_sha text NOT NULL, at timestamptz NOT NULL DEFAULT now(), why text)" || exit 1
-  psql "$LDSN" -XAtq -c "CREATE TABLE IF NOT EXISTS public.gate_template_file (file text PRIMARY KEY, at timestamptz NOT NULL DEFAULT now())" || exit 1
+  psql "$LDSN" -XAtq -c "CREATE TABLE IF NOT EXISTS public.gate_template_file (file text PRIMARY KEY, at timestamptz NOT NULL DEFAULT now())" \
+    -c "ALTER TABLE public.gate_template_file ADD COLUMN IF NOT EXISTS note text" || exit 1
   mark=$(psql "$LDSN" -XAtq -c "SELECT main_sha FROM public.gate_template ORDER BY at DESC LIMIT 1")
   if [ -z "$mark" ] || ! git -C "$MAIN_REPO" cat-file -e "$mark^{commit}" 2>/dev/null; then
     psql "$LDSN" -XAtq -c "INSERT INTO public.gate_template (main_sha, why) VALUES ('$BASE_FULL', 'first mark: the kept database taken as main')" || exit 1
@@ -72,7 +73,15 @@ forward() {   # forward SQL files (no undo / rollback / unswitch), oldest first 
       # one transaction, as a failed file must leave the kept database as it was; a file that commits by itself
       # (COMMIT inside a DO block) or cannot run in one (CREATE INDEX CONCURRENTLY, VACUUM) is run as live runs it
       one=-1; git -C "$MAIN_REPO" show "main:$f" | grep -qiE '^[[:space:]]*(COMMIT[[:space:]]*;|VACUUM)|CONCURRENTLY' && one=
-      git -C "$MAIN_REPO" show "main:$f" | psql "$LDSN" -X -q $one -v ON_ERROR_STOP=1 > /tmp/swapgate-tpl-$$.txt 2>&1 || {
+      git -C "$MAIN_REPO" show "main:$f" | psql "$LDSN" -X -q $one -v ON_ERROR_STOP=1 -v VERBOSITY=verbose > /tmp/swapgate-tpl-$$.txt 2>&1 || {
+        # the live copy is up to a week old: a data-only file that checks for live rows newer than the copy stops
+        # itself (RAISE, SQLSTATE P0001) in its one transaction, so nothing changed -- left out, said, and recorded
+        if [ "$TEMPLATE" != readymap_load40k ] && [ -n "$one" ] && grep -q 'ERROR:  P0001' /tmp/swapgate-tpl-$$.txt; then
+          why=$(grep -m1 'ERROR:  P0001' /tmp/swapgate-tpl-$$.txt | sed 's/.*P0001: //; s/'"'"'/'"''"'/g')
+          psql "$LDSN" -XAtq -c "INSERT INTO public.gate_template_file (file, note) VALUES ('$f', 'left out: $why') ON CONFLICT DO NOTHING" || exit 1
+          echo "swap gate: main's $f left out on the live copy (it checks for live rows newer than the copy): $why"
+          continue
+        fi
         echo "swap gate: main's $f does not apply on the kept test database $TEMPLATE:"; tail -5 /tmp/swapgate-tpl-$$.txt
         echo "Put it right by hand on $TEMPLATE, then: INSERT INTO public.gate_template (main_sha, why) VALUES ('$BASE_FULL', '...')"
         rm -f /tmp/swapgate-tpl-$$.txt; exit 1; }
