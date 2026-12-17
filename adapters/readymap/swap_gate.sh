@@ -62,8 +62,8 @@ forward() {   # forward SQL files (no undo / rollback / unswitch), oldest first 
     for f in $(forward "$MAIN_REPO" "$mark..$BASE_FULL"); do
       git -C "$MAIN_REPO" cat-file -e "main:$f" 2>/dev/null || continue
       # one transaction, as a failed file must leave the kept database as it was; a file that commits by itself
-      # (COMMIT inside a DO block, as live runs it) is run as live runs it
-      one=-1; git -C "$MAIN_REPO" show "main:$f" | grep -qiE '^[[:space:]]*COMMIT[[:space:]]*;' && one=
+      # (COMMIT inside a DO block) or cannot run in one (CREATE INDEX CONCURRENTLY, VACUUM) is run as live runs it
+      one=-1; git -C "$MAIN_REPO" show "main:$f" | grep -qiE '^[[:space:]]*(COMMIT[[:space:]]*;|VACUUM)|CONCURRENTLY' && one=
       git -C "$MAIN_REPO" show "main:$f" | psql "$LDSN" -X -q $one -v ON_ERROR_STOP=1 > /tmp/swapgate-tpl-$$.txt 2>&1 || {
         echo "swap gate: main's $f does not apply on the kept test database $TEMPLATE:"; tail -5 /tmp/swapgate-tpl-$$.txt
         echo "Put it right by hand on $TEMPLATE, then: INSERT INTO public.gate_template (main_sha, why) VALUES ('$BASE_FULL', '...')"
