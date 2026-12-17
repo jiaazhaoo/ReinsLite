@@ -177,7 +177,9 @@ admin "$BASE" swap -home "$H" > "$H/boot.json" 2>&1
 # tier 3: the candidate's own SQL on the copy, while main's server runs on it (the order of a live release)
 for f in ${SWAP_GATE_SQL:-}; do
   [ -f "$CAND/$f" ] || continue
-  psql "$LDSN" -X -q -1 -v ON_ERROR_STOP=1 -f "$CAND/$f" > "$H/sql.txt" 2>&1 || { echo "swap gate: $f does not apply on the test database:"; tail -8 "$H/sql.txt"; exit 1; }
+  # as main's files above: a file that cannot run in one transaction (CONCURRENTLY, VACUUM, its own COMMIT) runs as live runs it
+  one=-1; grep -qiE '^[[:space:]]*(COMMIT[[:space:]]*;|VACUUM)|CONCURRENTLY' "$CAND/$f" && one=
+  psql "$LDSN" -X -q $one -v ON_ERROR_STOP=1 -f "$CAND/$f" > "$H/sql.txt" 2>&1 || { echo "swap gate: $f does not apply on the test database:"; tail -8 "$H/sql.txt"; exit 1; }
   echo "swap gate: $f applied to this run's copy"
 done
 # the release: app moves to the candidate, its admin swaps as on the live server
