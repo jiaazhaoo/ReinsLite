@@ -207,4 +207,11 @@ sys.exit(1)
 PY
 ok=$?
 [ $ok = 0 ] || { echo "--- new review server log:"; grep -E "panic|error|review \(go\)" "$H/review-$P1.log" | head -8 | cut -c1-240; }
+# each reviewer's own list follows the leader's gives and take-backs (2026-12-17: the review page reads its news by
+# number; a take-back that shared its give's number could be missed): the candidate's own check, on this run's copy,
+# against the candidate's review server now live. A candidate without the check (branched before it) skips it.
+if [ $ok = 0 ] && [ -f "$CAND/qa/deploy/reviewer_lists_check.py" ]; then
+  python3 "$CAND/qa/deploy/reviewer_lists_check.py" --dsn "$LDSN" --review "http://127.0.0.1:$active" 2>&1 | sed 's/^/swap gate: lists: /'
+  ok=${PIPESTATUS[0]}
+fi
 exit $ok
