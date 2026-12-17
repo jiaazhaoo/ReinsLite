@@ -448,9 +448,15 @@ class Handler(BaseHTTPRequestHandler):
                 if not op.get("job"):
                     self._send(200, {"job": None, "cached": cached, "submitted": 0}); return
                 op = {"name": op["job"], "items": left}
-        else:
-            sub, _ = provider_batch.ADAPTERS[spec["batch"]]
-            code, op = sub(spec, key, model, [(sha, rb) for _, sha, rb in todo])
+        else:                                              # answered now, sent in the background (provider_batch)
+            items = [[i, sha, rid, j] for j, ((i, sha, _), rid) in enumerate(zip(todo, rids))]
+            jid = provider_batch.new_job({"provider": spec["name"], "name": None, "send": "queued", "batch": batch,
+                                          "stage": stage, "model": model, "mv": mv, "drift": drift, "discount": disc,
+                                          "via": spec.get("via"), "rc": {"client": self._rc["client"], "batch": self._rc["batch"]}
+                                          if self._rc else None, "items": items})
+            provider_batch.write_spool(jid, [(sha, rb) for _, sha, rb in todo])
+            provider_batch.enqueue(jid, send_job)
+            self._send(200, {"job": jid, "cached": cached, "submitted": len(items)}); return
         if code != 200 or not op.get("name"):
             for r in rids:
                 spend.release(con, r)
@@ -497,7 +503,7 @@ class Handler(BaseHTTPRequestHandler):
                     else spend.reserve(con, b, st, 0.0, provider=spec["ledger"]))
             spend.settle(con, hold, **kw)
         if not drift:
-            cp = cache_path(sha); cp.parent.mkdir(parents=True, exist_ok=True); cp.write_bytes(json.dumps(ans).encode())
+            cp = cache_path(sha); cp.parent.mkdir(parents=True, exist_ok=True); provider_batch.write_atomic(cp, json.dumps(ans).encode())
 
     def _batch_poll(self, spec: dict, jid: str):
         """GET /p/<name>/v1/batch/<job>: pending, or the answers (settled and cached once, on the first collection)."""
@@ -508,7 +514,10 @@ class Handler(BaseHTTPRequestHandler):
         if not job or job["batch"] != auth[0]:
             self._err(404, f"no batch job {jid} of {auth[0]}"); return
         if job.get("answers") is not None:
-            self._send(200, {"state": "done", "answers": job["answers"], "costs": job.get("costs") or {}}); return
+            self._send(200, {"state": job.get("state") or "done", "answers": job["answers"], "costs": job.get("costs") or {},
+                             **({"error": job["send_error"]} if job.get("send_error") else {})}); return
+        if not job.get("name"):                            # still on its way to the provider
+            self._send(200, {"state": "pending", "provider_state": job.get("send") or "queued"}); return
         con = _con()
         answers, costs = {}, {}
         if job.get("via") == "remote":
@@ -735,6 +744,59 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
 
 
+def send_job(jid: str) -> None:
+    """Send one queued batch job to its provider (a provider_batch worker thread). Its holds were made when the POST
+    came in, inside the caps, so it goes out even if the batch is paused meanwhile: the POST already said "submitted"."""
+    job = provider_batch.load_job(jid)
+    if not job or job.get("send") != "queued":
+        return
+    items = provider_batch.read_spool(jid)
+    spec = providers.all_().get(job["provider"])
+    if items is None or not spec or spec.get("batch") not in provider_batch.ADAPTERS:
+        _fail_job(jid, job, "its requests or its provider are gone"); return
+    job["send"] = "sending"
+    provider_batch.save_job(jid, job)
+    try:
+        code, op = provider_batch.submit_retrying(provider_batch.ADAPTERS[spec["batch"]][0], spec, load_key(spec),
+                                                  job["model"], items)
+    except Exception as e:                                 # noqa: BLE001 -- a thread must not die holding the money
+        code, op = 0, {"error": f"{type(e).__name__}: {e}"}
+    if code == 200 and op.get("name"):
+        job.update(name=op["name"], send="sent", sent_at=time.time())
+        provider_batch.save_job(jid, job)
+        provider_batch.drop_spool(jid)
+        return
+    _fail_job(jid, job, f"batch submit refused (HTTP {code}): {json.dumps(op)[:400]}")
+
+
+def _fail_job(jid: str, job: dict, why: str) -> None:
+    """The provider refused the job, or was cut off without saying it took it: give every hold back (a job taken
+    unseen is then not booked; the provider's own bill shows it); the client's next poll gets state "failed"."""
+    con = connect(ensure=False)
+    try:
+        for _, _, rid, *_ in job.get("items") or []:
+            spend.release(con, rid)
+        job.update(send="failed", send_error=why, state="failed", answers={}, costs={})
+        provider_batch.save_job(jid, job)
+        provider_batch.drop_spool(jid)
+        notify.send(con, f"batch-send:{job.get('batch')}", "warn", f"batch job {jid} of {job.get('batch')} not sent", why,
+                    cooldown_min=30)
+    finally:
+        con.close()
+
+
+def resume_sending() -> None:
+    """At start: send the jobs still queued; fail the ones cut off while being sent (taken or not, nobody knows)."""
+    for jid in provider_batch.unsent():
+        job = provider_batch.load_job(jid)
+        if not job or job.get("send") not in ("queued", "sending"):
+            provider_batch.drop_spool(jid)
+        elif job["send"] == "queued":
+            provider_batch.enqueue(jid, send_job)
+        else:
+            _fail_job(jid, job, "the gateway stopped while sending it; whether the provider took it is unknown")
+
+
 def serve(port: int | None = None) -> None:
     for spec in providers.all_().values():
         k = providers.key(spec)
@@ -752,5 +814,6 @@ def serve(port: int | None = None) -> None:
     connect().close()                                     # schema and migrations once; requests skip them
     host = str(config().get("gateway_host") or "127.0.0.1")   # 0.0.0.0 / a LAN address: shared with remote clients
     srv = Server((host, port), Handler)
+    resume_sending()
     print(f"reins gateway on http://{host}:{port}/api/v1  (cache {home() / 'cache'})", file=sys.stderr)
     srv.serve_forever()
