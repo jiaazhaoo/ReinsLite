@@ -68,7 +68,9 @@ forward() {   # forward SQL files (no undo / rollback / unswitch), oldest first 
       # a file already rolled on (a run that stopped at a later file) is not run twice: not every file can be
       [ -n "$(psql "$LDSN" -XAtq -c "SELECT 1 FROM public.gate_template_file WHERE file = '$f'")" ] && continue
       # roles the file grants to or gives ownership to exist on live, not in this cluster: made here, without login
-      for r in $(git -C "$MAIN_REPO" show "main:$f" | grep -oiE '(GRANT|REVOKE|OWNER)[^;]*[[:space:]](TO|FROM)[[:space:]]+[a-z_][a-z0-9_, ]*' \
+      # (only GRANT ... TO, REVOKE ... FROM, OWNER TO: a query's 'tableowner FROM pg_tables WHERE' made a role
+      # pg_tablesWHEREschemaname, refused, and stopped every merge -- worklist_done_20261217.sql, 2026-12-17)
+      for r in $(git -C "$MAIN_REPO" show "main:$f" | grep -oiE '(\bGRANT\b[^;]*[[:space:]]TO|\bREVOKE\b[^;]*[[:space:]]FROM|\bOWNER[[:space:]]+TO)[[:space:]]+[a-z_][a-z0-9_]*([[:space:]]*,[[:space:]]*[a-z_][a-z0-9_]*)*' \
                  | sed -E 's/.*[[:space:]](TO|FROM)[[:space:]]+//I' | tr ',' '\n' | tr -d ' ' | grep -viE '^(public|current_user|session_user)?$' | sort -u); do
         psql "$LDSN" -XAtq -c "DO \$\$BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '$r') THEN CREATE ROLE $r NOLOGIN; END IF; END\$\$" || exit 1
       done
