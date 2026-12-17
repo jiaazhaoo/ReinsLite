@@ -28,14 +28,26 @@ fi
 trap 'rm -f "$SWAP_GATE_SELF"' EXIT
 CAND=${1:?candidate worktree}
 L=${READYMAP_SLOT:-/data/tmp/readymap/load400k-slot3}
+T0=$(date +%s); took() { local n=$(date +%s); echo "swap gate: $1 in $(( n - T0 )) s"; T0=$n; }   # where the time goes
 MAIN_REPO=${READYMAP_REPO:-/env/code/readymap}
-TEMPLATE=${SWAP_GATE_TEMPLATE:-readymap_load40k}
-HERE=$SWAP_GATE_HERE
 [ -d "$L" ] && [ -f "$L/env.sh" ] || { echo "swap gate: no test slot at $L: skipped"; exit 0; }
+# the kept database: the weekly copy of live data when it is in (live_copy.sh, readymap_live_tpl) and the disk has room
+# for a copy of it, else the synthetic 40k; said in the gate's output either way
+export LOADDB=postgres; source "$L/env.sh"
+TEMPLATE=${SWAP_GATE_TEMPLATE:-}
+if [ -z "$TEMPLATE" ]; then
+  lsz=$(psql "$LDSN" -XAtqc "SELECT pg_database_size('readymap_live_tpl') / 1073741824" 2>/dev/null)
+  free=$(df -BG --output=avail /var/tmp | tail -1 | tr -dc 0-9)
+  if [ -n "$lsz" ] && [ "${free:-0}" -ge $(( lsz + 20 )) ]; then TEMPLATE=readymap_live_tpl
+  else TEMPLATE=readymap_load40k; [ -z "$lsz" ] || echo "swap gate: ${free} GB free, the live copy needs $(( lsz + 20 )): the synthetic 40k instead"; fi
+fi
+echo "swap gate: kept database $TEMPLATE$(psql "${LDSN%/*}/$TEMPLATE" -XAtqc "SELECT ' (' || why || ')' FROM public.gate_template ORDER BY at LIMIT 1" 2>/dev/null)"
+HERE=$SWAP_GATE_HERE
 avail=$(free -g | awk '/^Mem:/{print $7}'); [ "${avail:-0}" -ge 6 ] || { echo "swap gate: only ${avail} GB of memory free (6 needed): not started"; exit 1; }
 export LOADDB=$TEMPLATE; source "$L/env.sh"
 ADM="${LDSN%/*}/postgres"
 COPY="readymap_gate_$$_$(date +%s)"
+CS="qa/deploy/case_state_live_20261211.sh qa/deploy/case_state_now_20261211.sql qa/deploy/case_state_now_indexes_20261211.sql"   # the case state files
 BASE=$(git -C "$MAIN_REPO" rev-parse --short main); BASE_FULL=$(git -C "$MAIN_REPO" rev-parse main)
 NEWR=$(git -C "$CAND" rev-parse --short HEAD); [ "$BASE" != "$NEWR" ] || NEWR="$NEWR-c"
 forward() {   # forward SQL files (no undo / rollback / unswitch), oldest first by the commit that added them
@@ -45,27 +57,60 @@ forward() {   # forward SQL files (no undo / rollback / unswitch), oldest first 
 (
   flock -w 1800 9 || { echo "swap gate: the slot's lock was not free within 30 min"; exit 1; }
   psql "$LDSN" -XAtq -c "CREATE TABLE IF NOT EXISTS public.gate_template (main_sha text NOT NULL, at timestamptz NOT NULL DEFAULT now(), why text)" || exit 1
+  psql "$LDSN" -XAtq -c "CREATE TABLE IF NOT EXISTS public.gate_template_file (file text PRIMARY KEY, at timestamptz NOT NULL DEFAULT now())" \
+    -c "ALTER TABLE public.gate_template_file ADD COLUMN IF NOT EXISTS note text" || exit 1
   mark=$(psql "$LDSN" -XAtq -c "SELECT main_sha FROM public.gate_template ORDER BY at DESC LIMIT 1")
   if [ -z "$mark" ] || ! git -C "$MAIN_REPO" cat-file -e "$mark^{commit}" 2>/dev/null; then
     psql "$LDSN" -XAtq -c "INSERT INTO public.gate_template (main_sha, why) VALUES ('$BASE_FULL', 'first mark: the kept database taken as main')" || exit 1
   elif [ "$mark" != "$BASE_FULL" ]; then
     for f in $(forward "$MAIN_REPO" "$mark..$BASE_FULL"); do
       git -C "$MAIN_REPO" cat-file -e "main:$f" 2>/dev/null || continue
-      git -C "$MAIN_REPO" show "main:$f" | psql "$LDSN" -X -q -1 -v ON_ERROR_STOP=1 > /tmp/swapgate-tpl-$$.txt 2>&1 || {
+      # a file already rolled on (a run that stopped at a later file) is not run twice: not every file can be
+      [ -n "$(psql "$LDSN" -XAtq -c "SELECT 1 FROM public.gate_template_file WHERE file = '$f'")" ] && continue
+      # roles the file grants to or gives ownership to exist on live, not in this cluster: made here, without login
+      for r in $(git -C "$MAIN_REPO" show "main:$f" | grep -oiE '(GRANT|REVOKE|OWNER)[^;]*[[:space:]](TO|FROM)[[:space:]]+[a-z_][a-z0-9_, ]*' \
+                 | sed -E 's/.*[[:space:]](TO|FROM)[[:space:]]+//I' | tr ',' '\n' | tr -d ' ' | grep -viE '^(public|current_user|session_user)?$' | sort -u); do
+        psql "$LDSN" -XAtq -c "DO \$\$BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '$r') THEN CREATE ROLE $r NOLOGIN; END IF; END\$\$" || exit 1
+      done
+      # one transaction, as a failed file must leave the kept database as it was; a file that commits by itself
+      # (COMMIT inside a DO block) or cannot run in one (CREATE INDEX CONCURRENTLY, VACUUM) is run as live runs it
+      one=-1; git -C "$MAIN_REPO" show "main:$f" | grep -qiE '^[[:space:]]*(COMMIT[[:space:]]*;|VACUUM)|CONCURRENTLY' && one=
+      git -C "$MAIN_REPO" show "main:$f" | psql "$LDSN" -X -q $one -v ON_ERROR_STOP=1 -v VERBOSITY=verbose > /tmp/swapgate-tpl-$$.txt 2>&1 || {
+        # the live copy is up to a week old: a data-only file that checks for live rows newer than the copy stops
+        # itself (RAISE, SQLSTATE P0001) in its one transaction, so nothing changed -- left out, said, and recorded
+        if [ "$TEMPLATE" != readymap_load40k ] && [ -n "$one" ] && grep -q 'ERROR:  P0001' /tmp/swapgate-tpl-$$.txt; then
+          why=$(grep -m1 'ERROR:  P0001' /tmp/swapgate-tpl-$$.txt | sed 's/.*P0001: //; s/'"'"'/'"''"'/g')
+          psql "$LDSN" -XAtq -c "INSERT INTO public.gate_template_file (file, note) VALUES ('$f', 'left out: $why') ON CONFLICT DO NOTHING" || exit 1
+          echo "swap gate: main's $f left out on the live copy (it checks for live rows newer than the copy): $why"
+          continue
+        fi
         echo "swap gate: main's $f does not apply on the kept test database $TEMPLATE:"; tail -5 /tmp/swapgate-tpl-$$.txt
         echo "Put it right by hand on $TEMPLATE, then: INSERT INTO public.gate_template (main_sha, why) VALUES ('$BASE_FULL', '...')"
         rm -f /tmp/swapgate-tpl-$$.txt; exit 1; }
+      psql "$LDSN" -XAtq -c "INSERT INTO public.gate_template_file (file) VALUES ('$f') ON CONFLICT DO NOTHING" || exit 1
       echo "swap gate: main's $f applied to the kept test database"
     done
     rm -f /tmp/swapgate-tpl-$$.txt
-    psql "$LDSN" -XAtq -c "INSERT INTO public.gate_template (main_sha, why) VALUES ('$BASE_FULL', 'rolled forward by a gate')" || exit 1
+    psql "$LDSN" -XAtq -c "INSERT INTO public.gate_template (main_sha, why) VALUES ('$BASE_FULL', 'rolled forward by a gate')" -c "TRUNCATE public.gate_template_file" || exit 1
+  fi
+  # the case state main's live script works out, once on the kept database (minutes on the live copy), not on every copy
+  csv=$(git -C "$MAIN_REPO" rev-parse $(for f in $CS; do echo "main:$f"; done) 2>/dev/null | sha1sum | cut -c1-12)
+  psql "$LDSN" -XAtq -c "CREATE TABLE IF NOT EXISTS public.gate_template_case_state (version text PRIMARY KEY, at timestamptz NOT NULL DEFAULT now())" || exit 1
+  if [ -z "$(psql "$LDSN" -XAtq -c "SELECT 1 FROM public.gate_template_case_state WHERE version = '$csv'")" ]; then
+    M=$(mktemp -d "$L/swapgate-cs-XXXX"); git -C "$MAIN_REPO" archive main qa/deploy | tar -x -C "$M"
+    PGUSER=load PGPASSWORD=$(cat "$L/.pgpw") bash "$M/qa/deploy/case_state_live_20261211.sh" --apply --local 55452 "$TEMPLATE" --max-io 60 > "$M.txt" 2>&1 \
+      || { echo "swap gate: main's case state script failed on the kept database $TEMPLATE:"; tail -5 "$M.txt"; rm -rf "$M" "$M.txt"; exit 1; }
+    rm -rf "$M" "$M.txt"
+    psql "$LDSN" -XAtq -c "INSERT INTO public.gate_template_case_state (version) VALUES ('$csv')" || exit 1
+    took "case state of main worked out once on the kept database $TEMPLATE"
   fi
   for i in $(seq 1 60); do
-    psql "$ADM" -XAtq -c "CREATE DATABASE $COPY TEMPLATE $TEMPLATE STRATEGY FILE_COPY" 2>/dev/null && exit 0
+    psql "$ADM" -XAtq -c "CREATE DATABASE $COPY TEMPLATE $TEMPLATE STRATEGY FILE_COPY" 2>/dev/null && { took "test database $COPY copied from $TEMPLATE"; exit 0; }
     sleep 5   # someone is connected to the kept database: a copy needs it idle
   done
   echo "swap gate: could not copy $TEMPLATE (in use for 5 min)"; exit 1
 ) 9>>"$L/.gate.lock" || exit 1
+T0=$(date +%s)
 export LOADDB=$COPY; source "$L/env.sh"
 # two free ports of our own
 port_free() { ! ss -Hltn "sport = :$1" 2>/dev/null | grep -q .; }
@@ -89,9 +134,14 @@ release() {   # release SRC_DIR NAME: the review page files and the review + adm
 B=$(mktemp -d "$L/swapgate-main-XXXX"); git -C "$MAIN_REPO" worktree add -q --detach "$B" main
 release "$B" "$BASE"; git -C "$MAIN_REPO" worktree remove --force "$B"
 release "$CAND" "$NEWR"
+took "main and the candidate built"
 # the case state the candidate expects (its live script, on this run's copy)
-PGUSER=load PGPASSWORD=$(cat "$L/.pgpw") bash "$CAND/qa/deploy/case_state_live_20261211.sh" --apply --local 55452 "$LOADDB" --max-io 60 > "$H/live.txt" 2>&1 \
-  || { echo "swap gate: the case state script failed:"; tail -5 "$H/live.txt"; exit 1; }
+# (already on the kept database as main has it; run again here only when the candidate changes it)
+if ! git -C "$CAND" diff --quiet main -- $CS; then
+  PGUSER=load PGPASSWORD=$(cat "$L/.pgpw") bash "$CAND/qa/deploy/case_state_live_20261211.sh" --apply --local 55452 "$LOADDB" --max-io 60 > "$H/live.txt" 2>&1 \
+    || { echo "swap gate: the case state script failed:"; tail -5 "$H/live.txt"; exit 1; }
+  took "the candidate's case state worked out on the copy"
+fi
 cat > "$H/ctl.sh" <<CTL
 #!/usr/bin/env bash
 # review server control as qa-review@PORT: start/restart/stop the program of the release app points at now
