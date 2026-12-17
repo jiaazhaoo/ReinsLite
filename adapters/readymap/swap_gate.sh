@@ -55,12 +55,15 @@ forward() {   # forward SQL files (no undo / rollback / unswitch), oldest first 
 (
   flock -w 1800 9 || { echo "swap gate: the slot's lock was not free within 30 min"; exit 1; }
   psql "$LDSN" -XAtq -c "CREATE TABLE IF NOT EXISTS public.gate_template (main_sha text NOT NULL, at timestamptz NOT NULL DEFAULT now(), why text)" || exit 1
+  psql "$LDSN" -XAtq -c "CREATE TABLE IF NOT EXISTS public.gate_template_file (file text PRIMARY KEY, at timestamptz NOT NULL DEFAULT now())" || exit 1
   mark=$(psql "$LDSN" -XAtq -c "SELECT main_sha FROM public.gate_template ORDER BY at DESC LIMIT 1")
   if [ -z "$mark" ] || ! git -C "$MAIN_REPO" cat-file -e "$mark^{commit}" 2>/dev/null; then
     psql "$LDSN" -XAtq -c "INSERT INTO public.gate_template (main_sha, why) VALUES ('$BASE_FULL', 'first mark: the kept database taken as main')" || exit 1
   elif [ "$mark" != "$BASE_FULL" ]; then
     for f in $(forward "$MAIN_REPO" "$mark..$BASE_FULL"); do
       git -C "$MAIN_REPO" cat-file -e "main:$f" 2>/dev/null || continue
+      # a file already rolled on (a run that stopped at a later file) is not run twice: not every file can be
+      [ -n "$(psql "$LDSN" -XAtq -c "SELECT 1 FROM public.gate_template_file WHERE file = '$f'")" ] && continue
       # roles the file grants to or gives ownership to exist on live, not in this cluster: made here, without login
       for r in $(git -C "$MAIN_REPO" show "main:$f" | grep -oiE '(GRANT|REVOKE|OWNER)[^;]*[[:space:]](TO|FROM)[[:space:]]+[a-z_][a-z0-9_, ]*' \
                  | sed -E 's/.*[[:space:]](TO|FROM)[[:space:]]+//I' | tr ',' '\n' | tr -d ' ' | grep -viE '^(public|current_user|session_user)?$' | sort -u); do
@@ -73,10 +76,11 @@ forward() {   # forward SQL files (no undo / rollback / unswitch), oldest first 
         echo "swap gate: main's $f does not apply on the kept test database $TEMPLATE:"; tail -5 /tmp/swapgate-tpl-$$.txt
         echo "Put it right by hand on $TEMPLATE, then: INSERT INTO public.gate_template (main_sha, why) VALUES ('$BASE_FULL', '...')"
         rm -f /tmp/swapgate-tpl-$$.txt; exit 1; }
+      psql "$LDSN" -XAtq -c "INSERT INTO public.gate_template_file (file) VALUES ('$f') ON CONFLICT DO NOTHING" || exit 1
       echo "swap gate: main's $f applied to the kept test database"
     done
     rm -f /tmp/swapgate-tpl-$$.txt
-    psql "$LDSN" -XAtq -c "INSERT INTO public.gate_template (main_sha, why) VALUES ('$BASE_FULL', 'rolled forward by a gate')" || exit 1
+    psql "$LDSN" -XAtq -c "INSERT INTO public.gate_template (main_sha, why) VALUES ('$BASE_FULL', 'rolled forward by a gate')" -c "TRUNCATE public.gate_template_file" || exit 1
   fi
   for i in $(seq 1 60); do
     psql "$ADM" -XAtq -c "CREATE DATABASE $COPY TEMPLATE $TEMPLATE STRATEGY FILE_COPY" 2>/dev/null && exit 0
