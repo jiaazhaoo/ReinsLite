@@ -1,0 +1,9 @@
+[Unit]
+Description=ReadyMap gate: weekly copy of live data from the Sunday backup in our S3 (gate use only; adapters/readymap/live_copy.sh)
+
+[Service]
+Type=oneshot
+Nice=19
+IOSchedulingClass=idle
+TimeoutStartSec=3h
+ExecStart=/bin/bash /env/code/ReinsLite/adapters/readymap/live_copy.sh

@@ -1,0 +1,9 @@
+[Unit]
+Description=ReadyMap gate: weekly copy of live data, Sundays 04:00 UTC (the backup of 02:45 is in S3 by ~03:05)
+
+[Timer]
+OnCalendar=Sun *-*-* 04:00:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

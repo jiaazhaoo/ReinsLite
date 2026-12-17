@@ -29,9 +29,19 @@ trap 'rm -f "$SWAP_GATE_SELF"' EXIT
 CAND=${1:?candidate worktree}
 L=${READYMAP_SLOT:-/data/tmp/readymap/load400k-slot3}
 MAIN_REPO=${READYMAP_REPO:-/env/code/readymap}
-TEMPLATE=${SWAP_GATE_TEMPLATE:-readymap_load40k}
-HERE=$SWAP_GATE_HERE
 [ -d "$L" ] && [ -f "$L/env.sh" ] || { echo "swap gate: no test slot at $L: skipped"; exit 0; }
+# the kept database: the weekly copy of live data when it is in (live_copy.sh, readymap_live_tpl) and the disk has room
+# for a copy of it, else the synthetic 40k; said in the gate's output either way
+export LOADDB=postgres; source "$L/env.sh"
+TEMPLATE=${SWAP_GATE_TEMPLATE:-}
+if [ -z "$TEMPLATE" ]; then
+  lsz=$(psql "$LDSN" -XAtqc "SELECT pg_database_size('readymap_live_tpl') / 1073741824" 2>/dev/null)
+  free=$(df -BG --output=avail /var/tmp | tail -1 | tr -dc 0-9)
+  if [ -n "$lsz" ] && [ "${free:-0}" -ge $(( lsz + 20 )) ]; then TEMPLATE=readymap_live_tpl
+  else TEMPLATE=readymap_load40k; [ -z "$lsz" ] || echo "swap gate: ${free} GB free, the live copy needs $(( lsz + 20 )): the synthetic 40k instead"; fi
+fi
+echo "swap gate: kept database $TEMPLATE$(psql "${LDSN%/*}/$TEMPLATE" -XAtqc "SELECT ' (' || why || ')' FROM public.gate_template ORDER BY at LIMIT 1" 2>/dev/null)"
+HERE=$SWAP_GATE_HERE
 avail=$(free -g | awk '/^Mem:/{print $7}'); [ "${avail:-0}" -ge 6 ] || { echo "swap gate: only ${avail} GB of memory free (6 needed): not started"; exit 1; }
 export LOADDB=$TEMPLATE; source "$L/env.sh"
 ADM="${LDSN%/*}/postgres"
