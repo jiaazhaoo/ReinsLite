@@ -28,6 +28,7 @@ fi
 trap 'rm -f "$SWAP_GATE_SELF"' EXIT
 CAND=${1:?candidate worktree}
 L=${READYMAP_SLOT:-/data/tmp/readymap/load400k-slot3}
+T0=$(date +%s); took() { local n=$(date +%s); echo "swap gate: $1 in $(( n - T0 )) s"; T0=$n; }   # where the time goes
 MAIN_REPO=${READYMAP_REPO:-/env/code/readymap}
 [ -d "$L" ] && [ -f "$L/env.sh" ] || { echo "swap gate: no test slot at $L: skipped"; exit 0; }
 # the kept database: the weekly copy of live data when it is in (live_copy.sh, readymap_live_tpl) and the disk has room
@@ -97,6 +98,7 @@ forward() {   # forward SQL files (no undo / rollback / unswitch), oldest first 
   done
   echo "swap gate: could not copy $TEMPLATE (in use for 5 min)"; exit 1
 ) 9>>"$L/.gate.lock" || exit 1
+took "test database $COPY copied from $TEMPLATE"
 export LOADDB=$COPY; source "$L/env.sh"
 # two free ports of our own
 port_free() { ! ss -Hltn "sport = :$1" 2>/dev/null | grep -q .; }
@@ -120,9 +122,11 @@ release() {   # release SRC_DIR NAME: the review page files and the review + adm
 B=$(mktemp -d "$L/swapgate-main-XXXX"); git -C "$MAIN_REPO" worktree add -q --detach "$B" main
 release "$B" "$BASE"; git -C "$MAIN_REPO" worktree remove --force "$B"
 release "$CAND" "$NEWR"
+took "main and the candidate built"
 # the case state the candidate expects (its live script, on this run's copy)
 PGUSER=load PGPASSWORD=$(cat "$L/.pgpw") bash "$CAND/qa/deploy/case_state_live_20261211.sh" --apply --local 55452 "$LOADDB" --max-io 60 > "$H/live.txt" 2>&1 \
   || { echo "swap gate: the case state script failed:"; tail -5 "$H/live.txt"; exit 1; }
+took "case state worked out on the copy"
 cat > "$H/ctl.sh" <<CTL
 #!/usr/bin/env bash
 # review server control as qa-review@PORT: start/restart/stop the program of the release app points at now
