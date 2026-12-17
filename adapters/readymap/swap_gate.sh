@@ -47,6 +47,7 @@ avail=$(free -g | awk '/^Mem:/{print $7}'); [ "${avail:-0}" -ge 6 ] || { echo "s
 export LOADDB=$TEMPLATE; source "$L/env.sh"
 ADM="${LDSN%/*}/postgres"
 COPY="readymap_gate_$$_$(date +%s)"
+CS="qa/deploy/case_state_live_20261211.sh qa/deploy/case_state_now_20261211.sql qa/deploy/case_state_now_indexes_20261211.sql"   # the case state files
 BASE=$(git -C "$MAIN_REPO" rev-parse --short main); BASE_FULL=$(git -C "$MAIN_REPO" rev-parse main)
 NEWR=$(git -C "$CAND" rev-parse --short HEAD); [ "$BASE" != "$NEWR" ] || NEWR="$NEWR-c"
 forward() {   # forward SQL files (no undo / rollback / unswitch), oldest first by the commit that added them
@@ -92,13 +93,24 @@ forward() {   # forward SQL files (no undo / rollback / unswitch), oldest first 
     rm -f /tmp/swapgate-tpl-$$.txt
     psql "$LDSN" -XAtq -c "INSERT INTO public.gate_template (main_sha, why) VALUES ('$BASE_FULL', 'rolled forward by a gate')" -c "TRUNCATE public.gate_template_file" || exit 1
   fi
+  # the case state main's live script works out, once on the kept database (minutes on the live copy), not on every copy
+  csv=$(git -C "$MAIN_REPO" rev-parse $(for f in $CS; do echo "main:$f"; done) 2>/dev/null | sha1sum | cut -c1-12)
+  psql "$LDSN" -XAtq -c "CREATE TABLE IF NOT EXISTS public.gate_template_case_state (version text PRIMARY KEY, at timestamptz NOT NULL DEFAULT now())" || exit 1
+  if [ -z "$(psql "$LDSN" -XAtq -c "SELECT 1 FROM public.gate_template_case_state WHERE version = '$csv'")" ]; then
+    M=$(mktemp -d "$L/swapgate-cs-XXXX"); git -C "$MAIN_REPO" archive main qa/deploy | tar -x -C "$M"
+    PGUSER=load PGPASSWORD=$(cat "$L/.pgpw") bash "$M/qa/deploy/case_state_live_20261211.sh" --apply --local 55452 "$TEMPLATE" --max-io 60 > "$M.txt" 2>&1 \
+      || { echo "swap gate: main's case state script failed on the kept database $TEMPLATE:"; tail -5 "$M.txt"; rm -rf "$M" "$M.txt"; exit 1; }
+    rm -rf "$M" "$M.txt"
+    psql "$LDSN" -XAtq -c "INSERT INTO public.gate_template_case_state (version) VALUES ('$csv')" || exit 1
+    took "case state of main worked out once on the kept database $TEMPLATE"
+  fi
   for i in $(seq 1 60); do
-    psql "$ADM" -XAtq -c "CREATE DATABASE $COPY TEMPLATE $TEMPLATE STRATEGY FILE_COPY" 2>/dev/null && exit 0
+    psql "$ADM" -XAtq -c "CREATE DATABASE $COPY TEMPLATE $TEMPLATE STRATEGY FILE_COPY" 2>/dev/null && { took "test database $COPY copied from $TEMPLATE"; exit 0; }
     sleep 5   # someone is connected to the kept database: a copy needs it idle
   done
   echo "swap gate: could not copy $TEMPLATE (in use for 5 min)"; exit 1
 ) 9>>"$L/.gate.lock" || exit 1
-took "test database $COPY copied from $TEMPLATE"
+T0=$(date +%s)
 export LOADDB=$COPY; source "$L/env.sh"
 # two free ports of our own
 port_free() { ! ss -Hltn "sport = :$1" 2>/dev/null | grep -q .; }
@@ -124,9 +136,12 @@ release "$B" "$BASE"; git -C "$MAIN_REPO" worktree remove --force "$B"
 release "$CAND" "$NEWR"
 took "main and the candidate built"
 # the case state the candidate expects (its live script, on this run's copy)
-PGUSER=load PGPASSWORD=$(cat "$L/.pgpw") bash "$CAND/qa/deploy/case_state_live_20261211.sh" --apply --local 55452 "$LOADDB" --max-io 60 > "$H/live.txt" 2>&1 \
-  || { echo "swap gate: the case state script failed:"; tail -5 "$H/live.txt"; exit 1; }
-took "case state worked out on the copy"
+# (already on the kept database as main has it; run again here only when the candidate changes it)
+if ! git -C "$CAND" diff --quiet main -- $CS; then
+  PGUSER=load PGPASSWORD=$(cat "$L/.pgpw") bash "$CAND/qa/deploy/case_state_live_20261211.sh" --apply --local 55452 "$LOADDB" --max-io 60 > "$H/live.txt" 2>&1 \
+    || { echo "swap gate: the case state script failed:"; tail -5 "$H/live.txt"; exit 1; }
+  took "the candidate's case state worked out on the copy"
+fi
 cat > "$H/ctl.sh" <<CTL
 #!/usr/bin/env bash
 # review server control as qa-review@PORT: start/restart/stop the program of the release app points at now
