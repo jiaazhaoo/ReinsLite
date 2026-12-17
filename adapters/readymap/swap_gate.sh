@@ -61,6 +61,11 @@ forward() {   # forward SQL files (no undo / rollback / unswitch), oldest first 
   elif [ "$mark" != "$BASE_FULL" ]; then
     for f in $(forward "$MAIN_REPO" "$mark..$BASE_FULL"); do
       git -C "$MAIN_REPO" cat-file -e "main:$f" 2>/dev/null || continue
+      # roles the file grants to or gives ownership to exist on live, not in this cluster: made here, without login
+      for r in $(git -C "$MAIN_REPO" show "main:$f" | grep -oiE '(GRANT|REVOKE|OWNER)[^;]*[[:space:]](TO|FROM)[[:space:]]+[a-z_][a-z0-9_, ]*' \
+                 | sed -E 's/.*[[:space:]](TO|FROM)[[:space:]]+//I' | tr ',' '\n' | tr -d ' ' | grep -viE '^(public|current_user|session_user)?$' | sort -u); do
+        psql "$LDSN" -XAtq -c "DO \$\$BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '$r') THEN CREATE ROLE $r NOLOGIN; END IF; END\$\$" || exit 1
+      done
       # one transaction, as a failed file must leave the kept database as it was; a file that commits by itself
       # (COMMIT inside a DO block) or cannot run in one (CREATE INDEX CONCURRENTLY, VACUUM) is run as live runs it
       one=-1; git -C "$MAIN_REPO" show "main:$f" | grep -qiE '^[[:space:]]*(COMMIT[[:space:]]*;|VACUUM)|CONCURRENTLY' && one=
