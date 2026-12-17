@@ -159,6 +159,14 @@ admin() {   # admin REL ARGS...: that release's admin, as on the live server
   local rel=$1; shift
   QA_REVIEW_CTL=$H/ctl.sh QA_REVIEW_PORTS=$P1,$P2 QA_STORE=pg QA_HOME=$H QA_SQL_DSN="$LDSN" "$H/releases/$rel/bin/admin" "$@"
 }
+# the speed budgets (user 2026-12-17, binding: filter keys 0.3 s per 20,000, own list 0.3 s per 5,000, a case 0.2 s): the
+# candidate's own check against its review server on this run's copy; over budget fails the merge. A candidate without
+# the check (branched before it) skips it.
+budget() {   # budget PORT
+  [ -f "$CAND/qa/tests/leader/budget.py" ] || return 0
+  python3 "$CAND/qa/tests/leader/budget.py" --review "http://127.0.0.1:$1" --dsn "$LDSN" 2>&1 | sed 's/^/swap gate: budget: /'
+  return ${PIPESTATUS[0]}
+}
 # tier 1: the candidate's pages beside main's programs (the very same Go: no program changed); the page check runs here
 if [ -n "${SWAP_GATE_PAGE:-}" ]; then
   export SWAP_GATE_INDEX=$H/page.html; cp "$H/releases/$NEWR/review/index.html" "$SWAP_GATE_INDEX"
@@ -167,7 +175,8 @@ if [ -n "${SWAP_GATE_PAGE:-}" ]; then
   [ "$(cat "$H/review.active")" = $P2 ] || { echo "swap gate: the review server did not come up:"; head -c 400 "$H/boot.json"; echo; tail -5 "$H/review-$P2.log"; exit 1; }
   echo "swap gate: review server on $P2 with the candidate's pages (main's programs)"
   SWAP_GATE_PORT=$P2 SWAP_GATE_HOME=$H SWAP_GATE_MAIN_PAGE="$H/releases/$BASE/review/index.html" SWAP_GATE_CAND_PAGE="$H/releases/$NEWR/review/index.html" \
-    bash -c "${SWAP_GATE_PAGE_CMD:-true}"
+    bash -c "${SWAP_GATE_PAGE_CMD:-true}" || exit $?
+  [ -n "${SWAP_GATE_NO_BUDGET:-}" ] || budget $P2
   exit $?
 fi
 # main as the live server: main's own admin swaps it up (nothing live yet on P1, so it starts on P2)
@@ -216,4 +225,5 @@ if [ $ok = 0 ] && [ -f "$CAND/qa/deploy/reviewer_lists_check.py" ]; then
   python3 "$CAND/qa/deploy/reviewer_lists_check.py" --dsn "$LDSN" --review "http://127.0.0.1:$active" 2>&1 | sed 's/^/swap gate: lists: /'
   ok=${PIPESTATUS[0]}
 fi
+if [ $ok = 0 ] && [ -z "${SWAP_GATE_NO_BUDGET:-}" ]; then budget "$active"; ok=$?; fi
 exit $ok
