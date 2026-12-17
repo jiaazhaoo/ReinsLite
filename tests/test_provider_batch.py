@@ -95,6 +95,7 @@ class ProviderBatch(unittest.TestCase):
     def test_submit_poll_settle_at_the_discount_and_cache(self):
         code, d = self.call("POST", "/p/gemini/v1/batch", {"model": "gemini-3.8-flash", "requests": [self.chat("a"), self.chat("b")]})
         self.assertEqual((code, d["submitted"], d["cached"]), (200, 2, {}))
+        self.assertTrue(provider_batch.drain(10))                               # sent in the background
         path, key, body = Upstream.seen[-1]
         self.assertEqual((path, key), ("/models/gemini-3.8-flash:batchGenerateContent", "GEKEY"))
         r0 = body["batch"]["input_config"]["requests"]["requests"][0]["request"]
@@ -122,6 +123,7 @@ class ProviderBatch(unittest.TestCase):
 
     def test_stale_hold_still_books_the_money_and_no_price_refuses(self):
         code, d = self.call("POST", "/p/gemini/v1/batch", {"model": "gemini-3.8-flash", "requests": [self.chat("x")]})
+        self.assertTrue(provider_batch.drain(10))
         self.con.execute("UPDATE spend_reserve SET state='released'"); self.con.commit()     # the watchdog's stale sweep
         code, p = self.call("GET", f"/p/gemini/v1/batch/{d['job']}")
         self.assertEqual(p["state"], "done")

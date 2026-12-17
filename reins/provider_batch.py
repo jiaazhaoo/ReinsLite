@@ -12,14 +12,26 @@ Answers come back in the chat-completions shape the client already parses.
 A provider supports this when its spec names a `batch` adapter (reins/providers.py); today one: "gemini_native" --
 Google's generativelanguage batchGenerateContent with inline requests (the job's whole body must stay under ~20 MB;
 the client splits). Jobs live in $REINS_HOME/batch_jobs/<ID>.json until collected.
+
+Sending (2026-12-17): the POST is answered as soon as the holds are made and the cache is checked; the job then goes to
+the provider in the background, SEND_WORKERS at a time (429 / 503 retried after RETRY_WAITS). Sending one ~15 MB job
+takes ~8 s, of which ~2 s is the upload: one after another, 62 jobs took 9.5 minutes (monmouthshire WP2, 1,974
+requests), in parallel they are bound by the upload alone. Until it is sent a job polls as "pending" (provider_state
+queued | sending); a job the provider refused polls as "failed" with its holds released. The requests wait in
+<ID>.body.json until sent; a gateway restart sends the queued ones again, and fails (holds released) one that was
+being sent, since nobody knows whether the provider took it.
 """
 from __future__ import annotations
 
 import json
+import os
+import random
+import threading
 import time
 import urllib.error
 import urllib.request
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 from .store import home
 
@@ -89,6 +101,8 @@ def _call(method: str, url: str, key: str, payload: dict | None = None, timeout:
             return r.status, r.read()
     except urllib.error.HTTPError as e:
         return e.code, e.read()
+    except (urllib.error.URLError, TimeoutError, ConnectionError) as e:   # 0: unreachable / cut off (maybe received)
+        return 0, json.dumps({"error": f"provider unreachable: {e}"}).encode()
 
 
 def submit(spec: dict, key: str, model: str, items: list[tuple[str, dict]]) -> tuple[int, dict]:
@@ -128,9 +142,16 @@ def poll(spec: dict, key: str, name: str) -> tuple[str, dict[str, dict] | None, 
 ADAPTERS = {"gemini_native": (submit, poll)}
 
 
+def write_atomic(p, data: bytes) -> None:
+    """Whole file or nothing: a poll reading a job while the sender saves it never sees half a file."""
+    tmp = p.with_name(f".{p.name}.{uuid.uuid4().hex[:6]}")
+    tmp.write_bytes(data)
+    os.replace(tmp, p)
+
+
 def new_job(record: dict) -> str:
     jid = time.strftime("%Y%m%d%H%M%S") + "-" + uuid.uuid4().hex[:6]
-    (jobs_dir() / f"{jid}.json").write_text(json.dumps(record))
+    write_atomic(jobs_dir() / f"{jid}.json", json.dumps(record).encode())
     return jid
 
 
@@ -140,4 +161,74 @@ def load_job(jid: str) -> dict | None:
 
 
 def save_job(jid: str, record: dict) -> None:
-    (jobs_dir() / f"{jid}.json").write_text(json.dumps(record))
+    write_atomic(jobs_dir() / f"{jid}.json", json.dumps(record).encode())
+
+
+# ------------------------------------------------------------------ sending in the background
+SEND_WORKERS = 8                       # jobs on their way to the provider at once
+RETRY_CODES = (429, 503)               # the provider took nothing: send again after a wait
+RETRY_WAITS = (2, 4, 8, 16, 32, 60)    # seconds (+ up to 25% jitter); then the job fails
+_pool: ThreadPoolExecutor | None = None
+_queued: set[str] = set()
+_lock = threading.Condition()
+
+
+def spool_path(jid: str):
+    return jobs_dir() / f"{jid}.body.json"
+
+
+def write_spool(jid: str, items: list[tuple[str, dict]]) -> None:
+    write_atomic(spool_path(jid), json.dumps(items).encode())
+
+
+def read_spool(jid: str) -> list[tuple[str, dict]] | None:
+    p = spool_path(jid)
+    return [tuple(x) for x in json.loads(p.read_bytes())] if p.is_file() else None
+
+
+def drop_spool(jid: str) -> None:
+    spool_path(jid).unlink(missing_ok=True)
+
+
+def submit_retrying(sub, spec: dict, key: str, model: str, items: list, sleep=time.sleep) -> tuple[int, dict]:
+    """sub(...) until it is taken, or refused for good, or RETRY_WAITS are used up."""
+    for wait in (*RETRY_WAITS, None):
+        code, op = sub(spec, key, model, items)
+        if (code == 200 and op.get("name")) or code not in RETRY_CODES or wait is None:
+            return code, op
+        sleep(wait * (1 + random.random() / 4))
+    return code, op
+
+
+def enqueue(jid: str, send) -> None:
+    """send(jid) on one of SEND_WORKERS threads."""
+    global _pool
+    with _lock:
+        if _pool is None:
+            _pool = ThreadPoolExecutor(max_workers=SEND_WORKERS, thread_name_prefix="batch-send")
+        _queued.add(jid)
+    def run():
+        try:
+            send(jid)
+        finally:
+            with _lock:
+                _queued.discard(jid)
+                _lock.notify_all()
+    _pool.submit(run)
+
+
+def drain(timeout: float = 60) -> bool:
+    """Wait until every queued job has been sent or failed (tests, shutdown). False on timeout."""
+    end = time.time() + timeout
+    with _lock:
+        while _queued:
+            left = end - time.time()
+            if left <= 0:
+                return False
+            _lock.wait(left)
+    return True
+
+
+def unsent() -> list[str]:
+    """Jobs whose requests still wait in a spool file (queued, or cut off while being sent)."""
+    return sorted(p.name[:-len(".body.json")] for p in jobs_dir().glob("*.body.json"))
