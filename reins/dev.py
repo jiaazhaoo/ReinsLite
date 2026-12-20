@@ -404,6 +404,14 @@ def finish(con, version: str, skip_tier: str | None = None, why: str | None = No
         finally:
             git(repo, "worktree", "remove", "--force", str(tmp), check=False)
     else:
+        # the checkout must stand on the target branch: on a detached HEAD the merge lands off the branch, sync pushes
+        # the branch without it, and the release is lost while reported (2026-12-20, two merges lost)
+        on = subprocess.run(["git", "-C", str(repo), "symbolic-ref", "--quiet", "--short", "HEAD"],
+                            capture_output=True, text=True).stdout.strip()
+        if on != target:
+            raise ReinsError(f"{repo} is on {on or 'a detached HEAD'}, not {target}: not merged. Put it back with "
+                             f"`git -C {repo} switch {target}` (fast-forward {target} first if HEAD holds merges), "
+                             "and never check out another ref in the main checkout")
         r = subprocess.run(["git", *ident(cfg), "-C", str(repo), "merge", "--no-ff", "-m", msg, row["branch"]],
                            capture_output=True, text=True)
     if r.returncode:
