@@ -61,3 +61,23 @@ class MergeIdentity(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FinishOnBranch(MergeIdentity):
+    """2026-12-20: the main checkout sat on a detached HEAD; finish merged there, sync pushed main without the merge,
+    and two releases were reported but lost. finish refuses instead."""
+
+    def test_detached_head_refused_and_main_untouched(self):
+        r = dev.start(self.con, self.repo, "m", "three", "the file says three")
+        wt = Path(r["worktree"])
+        (wt / "a.txt").write_text("three\n")
+        git(wt, "commit", "-qam", "three")
+        before = git(self.repo, "rev-parse", "main")
+        git(self.repo, "checkout", "-q", "--detach", "main")
+        with self.assertRaises(ReinsError) as e:
+            dev.finish(self.con, r["version"])
+        self.assertIn("detached HEAD", str(e.exception))
+        self.assertEqual(git(self.repo, "rev-parse", "main"), before)
+        git(self.repo, "switch", "-q", "main")
+        dev.finish(self.con, r["version"])
+        self.assertIn("three", git(self.repo, "show", "main:a.txt"))
