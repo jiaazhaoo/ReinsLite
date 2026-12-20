@@ -1,0 +1,8 @@
+[Unit]
+Description=ReadyMap: the four chains checked read-only on the live site; a failure announced once (adapters/readymap/smoke_watch.py)
+
+[Service]
+Type=oneshot
+Nice=10
+TimeoutStartSec=10min
+ExecStart=/usr/bin/python3 /env/code/ReinsLite/adapters/readymap/smoke_watch.py
