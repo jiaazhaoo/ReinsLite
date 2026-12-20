@@ -18,6 +18,7 @@ import os
 import shutil
 import subprocess
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -225,7 +226,7 @@ def once(con=None) -> list[str]:
     from . import sentinel, upkeep
     return ([f"released {n} resource claim(s) of ended processes"] if n else []) + rb + upkeep.reconcile(con) + check_batches(con, cfg) + \
         check_machine(con, cfg) + check_db_lock(con, cfg) + poll_balances_due(con, cfg) + release_stale_reservations(con, cfg) + sentinel.watch_running(con) + \
-        _lifecycle(con) + upkeep.backup(con) + upkeep.release_leases(con) + upkeep.disk_warning(con) + _services(con) + check_gateway(con, cfg) + _stops(con) + _sync(con) + \
+        _lifecycle(con) + upkeep.backup(con) + upkeep.release_leases(con) + upkeep.disk_warning(con) + _services(con) + check_gateway(con, cfg) + check_board(con, cfg) + _stops(con) + _sync(con) + \
         (check_code_fresh(con, cfg) if os.environ.get("INVOCATION_ID") else []) + _invariants(con) + _legacy(con) + _loop(con) + _quality(con) + _foreign_touch(con)   # only the systemd watchdog restarts units
 
 
@@ -475,6 +476,59 @@ def check_gateway(con, cfg, probe=None, restart=None) -> list[str]:
                 f"In-flight paid calls failed and are retried by their clients; answers already received are cached.",
                 cooldown_min=0)
     return [f"gateway hung: {'restarted' if did else 'restart failed'}"]
+
+
+_BOARD_FAILS = 0
+BOARD_HUNG_PASSES = 3         # this many passes (minutes) without an answer on the /pages path: the board is stuck
+
+
+def check_board(con, cfg, probe=None, restart=None) -> list[str]:
+    """The board answers a request on its /pages path (the one that opens the registry and reads qa_page) within 10 s,
+    or after three passes its threads' stacks go to the journal (SIGUSR1) and it is restarted. 2026-11-29 (issue 85):
+    every /pages/* request hung for 35 s+ for an unknown time while / still answered; nothing noticed."""
+    global _BOARD_FAILS
+    import os as _os
+    import signal as _signal
+    url = f"http://127.0.0.1:{cfg['board_port']}/pages/__watchdog__/probe/"
+    try:
+        if probe:
+            probe(url)
+        else:
+            try:
+                with urllib.request.urlopen(url, timeout=10) as r:
+                    r.read()
+            except urllib.error.HTTPError as e:                         # the probe page does not exist: 404 is an answer
+                if e.code != 404:
+                    raise
+        _BOARD_FAILS = 0
+        return []
+    except Exception as e:                                                      # noqa: BLE001  timeout, reset, 5xx
+        if isinstance(e, ConnectionRefusedError) or isinstance(getattr(e, "reason", None), ConnectionRefusedError):
+            _BOARD_FAILS = 0
+            return []                                   # not running at all: systemd restarts it
+        err = str(e)[:120]
+    _BOARD_FAILS += 1
+    if _BOARD_FAILS < BOARD_HUNG_PASSES:
+        return [f"board did not answer on /pages ({_BOARD_FAILS}/{BOARD_HUNG_PASSES}): {err}"]
+    _BOARD_FAILS = 0
+    unit = cfg.get("board_unit", "reins-board")
+    if restart:
+        did = restart(unit)
+    else:
+        try:
+            pid = int(subprocess.run(["systemctl", "--user", "show", "-p", "MainPID", "--value", unit],
+                                     capture_output=True, text=True, timeout=10).stdout.strip() or 0)
+            if pid:
+                _os.kill(pid, _signal.SIGUSR1)            # every thread's stack into the journal, then restart
+                time.sleep(2)
+            did = subprocess.run(["systemctl", "--user", "restart", unit], capture_output=True, timeout=60).returncode == 0
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            did = False
+    notify.send(con, "board_hung", "action",
+                f"board stuck on /pages for {BOARD_HUNG_PASSES} min: {'restarted' if did else 'RESTART FAILED'}",
+                f"last error: {err}. Thread stacks before the restart: journalctl --user -u {unit} (search 'Thread 0x').",
+                cooldown_min=0)
+    return [f"board hung: {'restarted' if did else 'restart failed'}"]
 
 
 def _lifecycle(con) -> list[str]:
