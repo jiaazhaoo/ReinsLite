@@ -6,6 +6,7 @@ Blocks, with the reins command to use instead:
          git merge|push into main, git checkout/switch inside another session's worktree -> reins dev finish
          writes (> >> tee cp mv rm chmod) into frozen paths: the bench root, release worktrees, config frozen_paths
          writes into another session's live batch work dir (shell targets, and script bodies that name it and write)
+         initdb / pg_ctl / postgres -D with a data dir outside /data/tmp (temporary clusters never on the system disk)
   Edit/Write/MultiEdit   files in frozen paths, in a worktree leased by another session, or in another session's
                          live batch work dir
 
@@ -324,8 +325,58 @@ def managed_main_or_unheld(path: str) -> str | None:
     return None
 
 
+# Temporary PostgreSQL clusters live only under these roots (data disk, never the system disk). 2026-12-16 a cluster
+# made by hand in /var/tmp (105 GB, whole-database copies) filled the system disk and froze the office PC; 2026-12-20
+# /var/tmp still held ~200 GB of them with / at 99 %. REINS_TEMP_DB_ROOTS (":"-separated) overrides.
+TEMP_DB_ROOTS = tuple(r.rstrip("/") + "/" for r in os.environ.get("REINS_TEMP_DB_ROOTS", "/data/tmp").split(":") if r)
+PG_PROGRAMS = {"initdb", "pg_ctl", "postgres", "pg_createcluster"}
+
+
+def _pg_data_dir(argv: list[str]) -> str | None:
+    """The data directory a PostgreSQL server program is given (-D DIR, -DDIR, --pgdata=DIR, initdb DIR,
+    pg_createcluster VERSION NAME -d DIR), else None."""
+    prog = Path(argv[0]).name
+    args = argv[1:]
+    for i, a in enumerate(args):
+        if a in ("-D", "--pgdata", "-d", "--datadir") and i + 1 < len(args) and (a != "-d" or prog == "pg_createcluster"):
+            return args[i + 1]
+        if a.startswith("--pgdata=") or a.startswith("--datadir="):
+            return a.split("=", 1)[1]
+        if a.startswith("-D") and len(a) > 2:
+            return a[2:]
+    if prog == "initdb":
+        rest = [a for a in args if not a.startswith("-")]
+        return rest[-1] if rest else None
+    return None
+
+
+def temp_db_outside_data(cmd: str) -> str | None:
+    """A PostgreSQL cluster created or started with its data directory outside TEMP_DB_ROOTS. The system's own
+    cluster (/var/lib/postgresql) is left alone; pg_ctl stop/status on an existing cluster is allowed anywhere."""
+    from reins.sessions import segments
+    for seg in segments(cmd):
+        argv = seg["argv"]
+        if not argv or Path(argv[0]).name not in PG_PROGRAMS:
+            continue
+        if Path(argv[0]).name == "pg_ctl" and any(a in ("stop", "status", "kill") for a in argv[1:]):
+            continue
+        d = _pg_data_dir(argv)
+        if not d or "$" in d:
+            continue                                   # no directory, or an unexpanded $VAR: fail open
+        p = os.path.abspath(os.path.expanduser(d)) + "/"
+        if p.startswith("/var/lib/postgresql/") or any(p.startswith(r) for r in TEMP_DB_ROOTS):
+            continue
+        return (f"a temporary PostgreSQL cluster goes under {' or '.join(TEMP_DB_ROOTS)} (the data disk), never {d}: "
+                f"one in /var/tmp filled the system disk and froze the office PC on 2026-12-16. Use e.g. "
+                f"{TEMP_DB_ROOTS[0]}<your-session>-<name>/data, and remove it when done")
+    return None
+
+
 def check_bash(cmd: str) -> str | None:
     from reins.sessions import detached_pipeline        # by the programs executed, not words in the command
+    pg = temp_db_outside_data(cmd)
+    if pg:
+        return pg
     prog = runs_pipeline_directly(cmd)
     if prog:
         return (f"{prog} is a pipeline program: it runs only through reins, which registers the batch, its cost and "

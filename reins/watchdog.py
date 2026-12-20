@@ -153,6 +153,43 @@ def check_machine(con, cfg) -> list[str]:
     return out
 
 
+def temp_clusters_outside(proc: Path = Path("/proc"), roots: tuple[str, ...] | None = None) -> list[tuple[int, str]]:
+    """(pid, data dir) of running PostgreSQL servers whose data dir is outside the allowed temporary roots and the
+    system cluster (/var/lib/postgresql). The guard refuses starting one by hand; this catches those a script starts
+    (2026-12-16: one in /var/tmp filled the system disk and froze the office PC)."""
+    if roots is None:
+        roots = tuple(r.rstrip("/") + "/" for r in os.environ.get("REINS_TEMP_DB_ROOTS", "/data/tmp").split(":") if r)
+    out = []
+    for d in proc.glob("[0-9]*"):
+        try:
+            argv = (d / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        argv = [a.decode(errors="replace") for a in argv if a]
+        if not argv or Path(argv[0]).name != "postgres":
+            continue
+        data = next((argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "-D"), None) or \
+            next((a[2:] for a in argv if a.startswith("-D") and len(a) > 2), None)
+        if not data:
+            continue
+        p = os.path.abspath(data) + "/"
+        if p.startswith("/var/lib/postgresql/") or any(p.startswith(r) for r in roots):
+            continue
+        out.append((int(d.name), data))
+    return out
+
+
+def check_temp_dbs(con, cfg) -> list[str]:
+    found = temp_clusters_outside()
+    if found:
+        dirs = ", ".join(sorted({d for _, d in found}))
+        notify.send(con, "temp_db_outside", "warn", f"{len(found)} PostgreSQL cluster(s) running outside /data/tmp",
+                    f"{dirs}: temporary clusters belong under /data/tmp (data disk); stop it when done and move or "
+                    f"remove its folder", cooldown_min=360)
+        return [f"temp db outside /data/tmp: {dirs}"]
+    return []
+
+
 _last_poll = 0.0
 
 # the share of quick write attempts that found reins.db's write lock taken, one sample per watchdog round (2026-11-09:
@@ -225,7 +262,7 @@ def once(con=None) -> list[str]:
         rb = [f"rebalance failed: {e}"]
     from . import sentinel, upkeep
     return ([f"released {n} resource claim(s) of ended processes"] if n else []) + rb + upkeep.reconcile(con) + check_batches(con, cfg) + \
-        check_machine(con, cfg) + check_db_lock(con, cfg) + poll_balances_due(con, cfg) + release_stale_reservations(con, cfg) + sentinel.watch_running(con) + \
+        check_machine(con, cfg) + check_temp_dbs(con, cfg) + check_db_lock(con, cfg) + poll_balances_due(con, cfg) + release_stale_reservations(con, cfg) + sentinel.watch_running(con) + \
         _lifecycle(con) + upkeep.backup(con) + upkeep.release_leases(con) + upkeep.disk_warning(con) + _services(con) + check_gateway(con, cfg) + check_board(con, cfg) + _stops(con) + _sync(con) + \
         (check_code_fresh(con, cfg) if os.environ.get("INVOCATION_ID") else []) + _invariants(con) + _legacy(con) + _loop(con) + _quality(con) + _foreign_touch(con)   # only the systemd watchdog restarts units
 
