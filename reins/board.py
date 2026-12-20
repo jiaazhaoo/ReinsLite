@@ -581,6 +581,10 @@ TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
 
 
 class Handler(BaseHTTPRequestHandler):
+    # a client that stops sending or reading cannot hold its thread for ever (2026-11-29: every /pages/* request hung
+    # for 35 s+ with 45 threads while / answered; issue 85)
+    timeout = 60
+
     def log_message(self, *a):
         pass
 
@@ -599,7 +603,7 @@ class Handler(BaseHTTPRequestHandler):
         bits = [unquote(b) for b in path.split("/")[2:]]
         if len(bits) < 2:
             return None
-        with closing(connect()) as con:
+        with closing(connect(ensure=False)) as con:
             pg = qa_page.page(con, bits[0], bits[1])
         if not pg:
             return None
@@ -621,7 +625,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             n = int(self.headers.get("Content-Length") or 0)
             ev = json.loads(self.rfile.read(min(n, 100_000)) or b"{}")
-            with closing(connect()) as con:
+            with closing(connect(ensure=False)) as con:
                 out = qa_page.mark(con, (q.get("batch") or [""])[0], (q.get("name") or [""])[0], ev)
             code = 200
         except Exception as e:                                                  # noqa: BLE001
@@ -640,7 +644,7 @@ class Handler(BaseHTTPRequestHandler):
             from urllib.parse import parse_qs, urlparse
             from . import qa_page
             q = parse_qs(urlparse(self.path).query)
-            with closing(connect()) as con:
+            with closing(connect(ensure=False)) as con:
                 body = json.dumps(qa_page.marks(con, (q.get("batch") or [""])[0], (q.get("name") or [""])[0]), ensure_ascii=False).encode()
             return self._reply(200, body, "application/json")
         if path.startswith("/api/"):
@@ -652,7 +656,7 @@ class Handler(BaseHTTPRequestHandler):
                 from . import find as _find
                 q = (parse_qs(urlparse(self.path).query).get("q") or [""])[0].strip()
                 fn = (lambda con: _find.find(con, q)) if q else (lambda con: {"kind": "none"})
-            with closing(connect()) as con:                                     # one per request: closed, or fds leak
+            with closing(connect(ensure=False)) as con:                                     # one per request: closed, or fds leak
                 body = json.dumps(fn(con), ensure_ascii=False, default=str).encode()
             ctype = "application/json"
         else:
@@ -674,5 +678,6 @@ def serve(port: int | None = None) -> None:
     port = port or config()["board_port"]
     from .store import enable_stack_dumps
     enable_stack_dumps()
+    connect().close()               # schema and migrations once at start; each request opens connect(ensure=False)
     print(f"reins board on http://127.0.0.1:{port}", file=sys.stderr)
     ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
