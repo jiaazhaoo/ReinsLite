@@ -13,7 +13,6 @@ Its timeline (edits, runs started and stopped, experiments, merges, blocked acti
 are computed from the timelines (conflicts()).
 
     reins session list [--all]               live sessions with role, purpose, last action
-    reins session show ID                    one session's timeline
     reins session bind --role R --purpose '...' [--module M | --version V | --batch B]     a session says what it is for
     reins session conflicts                  conflicts between live sessions
 """
