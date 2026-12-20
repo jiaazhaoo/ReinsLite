@@ -388,7 +388,6 @@ def build_parser() -> argparse.ArgumentParser:
     x = sub.add_parser("lint"); x.add_argument("paths", nargs="+", type=Path)
     se = sub.add_parser("session").add_subparsers(dest="sub", required=True)
     x = se.add_parser("list"); x.add_argument("--all", action="store_true")
-    x = se.add_parser("show"); x.add_argument("id")
     x = se.add_parser("bind"); x.add_argument("--role", required=True, choices=["develop", "run", "experiment", "analysis"])
     x.add_argument("--purpose", required=True); x.add_argument("--module"); x.add_argument("--version"); x.add_argument("--batch")
     x.add_argument("--id", help="session id (default: this session)")
@@ -483,7 +482,7 @@ def _run_options(pre: list[str]) -> argparse.Namespace:
 LEGACY_SINCE = "2026-10-23"
 LEGACY = {"batch adopt", "batch close", "batch probe", "batch skip-cases", "bench add-input", "bench add-stage",
           "bench adopt", "bench holdout", "dev adopt-release", "env check", "env list", "gate record", "issue close",
-          "issue note", "note list", "notify ack", "report revoke", "session conflicts", "session show",
+          "issue note", "note list", "notify ack", "report revoke", "session conflicts",
           "spend balances", "spend weekly"}
 
 
@@ -821,13 +820,6 @@ def main(argv: list[str] | None = None) -> int:
                 for s in sessions.list_(con, args.all):
                     last = s["last"]["kind"] + " " + (s["last"]["detail"] or s["last"]["path"] or "")[:60] if s["last"] else "-"
                     print(f"{s['id'][:8]} {s['status']:<6} {s['role'] or '-':<10} {s['title'][:50]:<50} idle {s['idle_min']:>4} min  {last}")
-            elif args.sub == "show":
-                row = con.execute("SELECT * FROM session WHERE id LIKE ?", (args.id + "%",)).fetchone()
-                if not row:
-                    raise ReinsError(f"no session {args.id}")
-                print(f"{row['id']}  {row['status']}  {sessions.title(row)}  parent={row['parent'] or '-'}")
-                for e in reversed(sessions.timeline(con, row["id"])):
-                    print(f"  {e['at']}  {e['kind']:<10} {(e['detail'] or e['path'] or '')[:110]}")
             elif args.sub == "bind":
                 sid = args.id or this_session()
                 if not sid:
