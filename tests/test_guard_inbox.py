@@ -180,3 +180,43 @@ class FrozenOnlyExisting(unittest.TestCase):
         self.assertIsNone(guard.frozen_reason(str(d / "2026-10-28")))
         self.assertIsNone(guard.frozen_reason(str(d / "2026-10-28" / "book.xlsx")))
         self.assertIsNotNone(guard.frozen_reason(str(old)))
+
+
+class TempDatabases(unittest.TestCase):
+    """2026-12-16: a cluster made by hand in /var/tmp (105 GB) filled the system disk and froze the office PC."""
+
+    def setUp(self):
+        self.g = importlib.import_module("guard")
+
+    def test_outside_data_tmp_is_refused(self):
+        for cmd in ("/usr/lib/postgresql/16/bin/initdb -D /var/tmp/listcase-pg-46cd/data -U postgres",
+                    "initdb /tmp/x/data", "initdb --pgdata=$HOME/.cache/t/data".replace("$HOME", "/home/u"),
+                    "pg_ctl -D /var/tmp/x/data -l log start", "postgres -D/var/tmp/x -p 5499 &",
+                    "cd /x && /usr/lib/postgresql/16/bin/pg_ctl start -D ~/.cache/sqlscan/data",
+                    "pg_createcluster 16 scratch -d /var/tmp/c"):
+            msg = self.g.temp_db_outside_data(cmd)
+            self.assertIsNotNone(msg, cmd)
+            self.assertIn("/data/tmp", msg)
+            self.assertIn("/data/tmp", self.g.check_bash(cmd))
+
+    def test_data_tmp_system_cluster_and_stopping_are_allowed(self):
+        for cmd in ("initdb -D /data/tmp/s1-listcase/data", "pg_ctl -D /data/tmp/s1/data -l /data/tmp/s1/log start",
+                    "/usr/lib/postgresql/16/bin/postgres -D /var/lib/postgresql/16/main -c config_file=x",
+                    "pg_ctl -D /var/tmp/old/data stop -m fast", "pg_ctl status -D /var/tmp/old/data",
+                    "initdb -D $PGDATA", "echo 'initdb -D /var/tmp/x' > notes.txt", "psql -d postgres -c 'select 1'",
+                    "grep -r 'postgres -D /var/tmp' logs/"):
+            self.assertIsNone(self.g.temp_db_outside_data(cmd), cmd)
+
+
+class TempDatabasesRunning(unittest.TestCase):
+    def test_watchdog_finds_a_running_cluster_outside_data_tmp(self):
+        from reins import watchdog
+        with tempfile.TemporaryDirectory() as t:
+            proc = Path(t)
+            for pid, argv in ((11, ["/usr/lib/postgresql/16/bin/postgres", "-D", "/var/lib/postgresql/16/main"]),
+                              (12, ["/usr/lib/postgresql/16/bin/postgres", "-D", "/var/tmp/load400k/data", "-p", "5"]),
+                              (13, ["/usr/lib/postgresql/16/bin/postgres", "-D/data/tmp/s1/data"]),
+                              (14, ["postgres: checkpointer"]), (15, ["python3", "-D", "/var/tmp/x"])):
+                (proc / str(pid)).mkdir()
+                (proc / str(pid) / "cmdline").write_bytes(b"\0".join(a.encode() for a in argv) + b"\0")
+            self.assertEqual(watchdog.temp_clusters_outside(proc, ("/data/tmp/",)), [(12, "/var/tmp/load400k/data")])
