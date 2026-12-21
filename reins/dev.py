@@ -302,7 +302,9 @@ def _run_gate(con, version: str, wt: Path, gate_cmd: str, skip_tier: str | None,
         if not why:
             raise ReinsError("--skip-tier needs --why (recorded)")
         env["REINS_GATE_SKIP"] = skip_tier
-    g = subprocess.run(gate_cmd, shell=True, cwd=str(wt), env=env)
+    from . import heavy
+    with heavy.turn(f"{version} ({module or 'gate'})"):    # one gate at a time on this machine; heavy jobs pause
+        g = subprocess.run(gate_cmd, shell=True, cwd=str(wt), env=env)
     label = f"{module} gate" if module else "gate"
     if g.returncode:
         modules.note(con, version, "gate_red", f"{label}: exit {g.returncode}")
