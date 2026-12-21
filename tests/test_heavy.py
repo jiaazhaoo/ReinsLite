@@ -19,7 +19,9 @@ class Heavy(unittest.TestCase):
         os.environ["REINS_HOME"] = self.tmp.name
         from reins import heavy
         self.h = heavy
-        self.job = subprocess.Popen(["sleep", "60"], start_new_session=True)
+        import signal
+        self.job = subprocess.Popen(["sleep", "60"], start_new_session=True,
+                                    preexec_fn=lambda: signal.signal(signal.SIGHUP, signal.SIG_IGN))
 
     def tearDown(self):
         self.job.kill(); self.job.wait()
@@ -70,6 +72,29 @@ class Heavy(unittest.TestCase):
         self.job.kill(); self.job.wait()
         self.assertEqual(self.h.jobs(), [])
         self.job = subprocess.Popen(["sleep", "1"])
+
+    def test_a_job_that_dies_on_sighup_is_refused(self):
+        p = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        try:
+            with self.assertRaises(ValueError):
+                self.h.add(p.pid, "x")
+        finally:
+            p.kill(); p.wait()
+
+    def test_run_survives_a_pause_and_its_parent(self):
+        log = os.path.join(self.tmp.name, "job.log")
+        rec = self.h.run(["sleep", "30"], "detached job", log)
+        pid = rec["pid"]
+        try:
+            self.h.pause("gate")
+            self.assertEqual(state(pid), "T")
+            os.killpg(rec["pgid"], 1)                  # what the kernel sends an orphaned stopped group
+            time.sleep(0.3)
+            self.assertEqual(state(pid), "T")          # still there: SIGHUP is ignored
+            self.h.resume_left()
+            self.assertIn(state(pid), ("S", "R"))
+        finally:
+            os.kill(pid, 9)
 
 
 if __name__ == "__main__":

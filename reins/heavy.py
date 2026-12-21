@@ -7,7 +7,10 @@ desktop. Pausing and resuming by hand went wrong twice (a `pgrep -f` pattern mat
 - `turn(label)`: a gate's turn. Waits for the machine's gate lock ($REINS_HOME/gate.lock) -- saying who holds it and
   since when -- then pauses every registered heavy job, and resumes them when the gate ends (also on failure).
   The waiting gate simply waits: nobody has to watch for "the other gate ended" and start the next one.
-- `add(pid, why)`: register a heavy job (its process group) once, at launch; it is paused by pid, never by a pattern.
+- `run(argv, why, log)`: start a heavy job detached (own session, SIGHUP ignored) and register it: the safe way.
+- `add(pid, why)`: register a heavy job already running (its process group); it is paused by pid, never by a pattern.
+  It must ignore SIGHUP: a stopped job whose parent shell exits is sent SIGHUP by the kernel and dies (2026-12-21:
+  the /data move died this way while a gate had paused it).
 - `resume_left()`: a gate killed hard leaves its paused list behind; the next turn (or `reins heavy resume`) resumes it.
 """
 from __future__ import annotations
@@ -49,6 +52,9 @@ def add(pid: int, why: str) -> dict:
         raise ValueError("--why is required: say what the job is")
     if not _alive(pid):
         raise ValueError(f"no process {pid}")
+    if not _ignores_hup(pid):
+        raise ValueError(f"process {pid} does not ignore SIGHUP: paused during a gate, it dies if its parent shell "
+                         f"exits. Start it with `reins heavy run --why ... --log FILE -- COMMAND` (or nohup setsid)")
     try:
         cmd = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace").strip()
     except OSError:
@@ -56,6 +62,32 @@ def add(pid: int, why: str) -> dict:
     rec = {"pid": pid, "pgid": os.getpgid(pid), "why": why, "at": time.strftime("%Y-%m-%dT%H:%M:%S"), "cmd": cmd[:300]}
     (_dir() / f"{pid}.json").write_text(json.dumps(rec))
     return rec
+
+
+def _ignores_hup(pid: int) -> bool:
+    try:
+        for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+            if line.startswith("SigIgn:"):
+                return bool(int(line.split()[1], 16) & 1)   # bit 0 = signal 1 (SIGHUP)
+    except OSError:
+        pass
+    return False
+
+
+def run(argv: list[str], why: str, log: str) -> dict:
+    """Start a heavy job detached: its own session (no terminal, no parent shell to lose), SIGHUP ignored, output to
+    LOG; registered so every gate pauses and resumes it."""
+    import subprocess
+    if not argv:
+        raise ValueError("no command")
+    with open(log, "ab") as out:
+        p = subprocess.Popen(argv, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                             start_new_session=True, preexec_fn=lambda: signal.signal(signal.SIGHUP, signal.SIG_IGN))
+    for _ in range(50):                                # the child sets SIG_IGN before exec; wait until it shows
+        if _ignores_hup(p.pid) or p.poll() is not None:
+            break
+        time.sleep(0.02)
+    return add(p.pid, why)
 
 
 def jobs() -> list[dict]:
