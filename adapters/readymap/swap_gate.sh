@@ -27,14 +27,6 @@ if [ -z "${SWAP_GATE_SELF:-}" ]; then
 fi
 trap 'rm -f "$SWAP_GATE_SELF"' EXIT
 CAND=${1:?candidate worktree}
-# one swap gate at a time on this machine: each copies the live database (~50 GB) and doubles its cases; three at once
-# wrote ~700 MB/s, kept every program waiting on the disk 60% of the time and took / down to 61 GB free (2026-12-21,
-# user: 我电脑现在贼卡). A second gate waits here for the first, said in its output; the lock goes with the process.
-exec 9>"${SWAP_GATE_LOCK:-/var/tmp/readymap-swap-gate.lock}"
-if ! flock -n 9; then
-  echo "swap gate: another swap gate is running on this machine: waiting for it (one at a time)"
-  w0=$(date +%s); flock 9; echo "swap gate: the other gate ended: starting after $(( $(date +%s) - w0 )) s"
-fi
 L=${READYMAP_SLOT:-/data/tmp/readymap/load400k-slot3}
 T0=$(date +%s); took() { local n=$(date +%s); echo "swap gate: $1 in $(( n - T0 )) s"; T0=$n; }   # where the time goes
 MAIN_REPO=${READYMAP_REPO:-/env/code/readymap}
@@ -159,8 +151,10 @@ a=\$1; p=\$2; pf=$H/review-\$p.pid
 [ -s \$pf ] && kill \$(cat \$pf) 2>/dev/null && sleep 2; rm -f \$pf
 [ \$a = stop ] && exit 0
 r=\$(readlink -f $H/app)
+# no OS key (OS_KEY_FILE too: without it the server reads the office key file and fetched real OS map tiles over the
+# internet, 100-360 ms each, which held the browser's connections and slowed the leader filter test; 2026-12-21)
 QA_GEOS_LIB=/usr/lib/x86_64-linux-gnu/libgeos_c.so.1 QA_STORE=pg QA_SQL_DSN="$LDSN" BASEMAP_DSN="$LDSN" MALLOC_ARENA_MAX=2 \
-  OS_WINDOW_API_URL= OS_API_KEY= GOMEMLIMIT=2GiB CASE_PREFIX= TILE_DIR=$L/tiles \
+  OS_WINDOW_API_URL= OS_API_KEY= OS_KEY_FILE=/dev/null GOMEMLIMIT=2GiB CASE_PREFIX= TILE_DIR=$L/tiles \
   setsid \$r/bin/review -listen 127.0.0.1:\$p -eval $H/view-\$p -review-dir $H/review -db $H/review/review.db -case \
   -geos /usr/lib/x86_64-linux-gnu/libgeos_c.so.1 \${SWAP_GATE_INDEX:+-index \$SWAP_GATE_INDEX} > $H/review-\$p.log 2>&1 < /dev/null & echo \$! > \$pf
 CTL

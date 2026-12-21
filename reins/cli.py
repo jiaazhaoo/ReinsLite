@@ -246,6 +246,11 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--after-kill", action="store_true", help="resume a batch paused because a process was killed")
     x = sub.add_parser("wait", help="block until the batch's process exits (exit 0 = done, 1 = not done, 2 = timed out)")
     x.add_argument("batch"); x.add_argument("--timeout", type=float)
+    h = sub.add_parser("heavy", help="heavy jobs that pause while a gate runs (reins/heavy.py)").add_subparsers(
+        dest="sub", required=True)
+    x = h.add_parser("add", help="register a running job by pid: it pauses during every gate"); x.add_argument("pid", type=int)
+    x.add_argument("--why", required=True)
+    h.add_parser("list"); h.add_parser("resume", help="resume jobs a gate left paused")
     x = sub.add_parser("resources", help="machine budget and the live resource claims of every batch")
     x.add_argument("--json", action="store_true")
     x = sub.add_parser("case"); x.add_argument("case_id"); x.add_argument("--provenance", action="store_true")
@@ -530,6 +535,17 @@ def main(argv: list[str] | None = None) -> int:
     cwd = Path.cwd()
     cfg = project_config(cwd)
     try:
+        if args.cmd == "heavy":
+            from . import heavy
+            if args.sub == "add":
+                print(json.dumps(heavy.add(args.pid, args.why)))
+            elif args.sub == "list":
+                for r in heavy.jobs():
+                    print(f"{r['pid']}\tpgid {r['pgid']}\t{r['at']}\t{r['why']}")
+                print(f"gate turn: {heavy.holder() if (heavy.home() / 'gate.holder').exists() else 'free'}")
+            else:
+                print(f"resumed {heavy.resume_left()}")
+            return 0
         if args.cmd == "lint":
             pf = glossary.project_file(project_root(cwd), cfg)
             hits = glossary.lint(args.paths, glossary.load_all(pf))
