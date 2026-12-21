@@ -42,6 +42,16 @@ if [ -z "$TEMPLATE" ]; then
   else TEMPLATE=readymap_load40k; [ -z "$lsz" ] || echo "swap gate: ${free} GB free, the live copy needs $(( lsz + 20 )): the synthetic 40k instead"; fi
 fi
 echo "swap gate: kept database $TEMPLATE$(psql "${LDSN%/*}/$TEMPLATE" -XAtqc "SELECT ' (' || why || ')' FROM public.gate_template ORDER BY at LIMIT 1" 2>/dev/null)"
+# how old the live copy is: older than 8 days means a weekly copy was missed (2026-12-21: a week on the 12-13 copy)
+stamp=$(psql "${LDSN%/*}/$TEMPLATE" -XAtqc "SELECT why FROM public.gate_template ORDER BY at LIMIT 1" 2>/dev/null | grep -oE '[0-9]{8}-[0-9]{4}')
+if [ -n "$stamp" ]; then
+  age=$(( ( $(date +%s) - $(date -d "${stamp:0:8} ${stamp:9:2}:${stamp:11:2} UTC" +%s) ) / 86400 ))
+  if [ "$age" -gt 8 ]; then
+    echo "swap gate: the live copy is $age days old (a weekly copy was missed): run adapters/readymap/live_copy.sh"
+    python3 "$(dirname "$0")/notify.py" readymap-live-copy warn "ReadyMap gate: live copy $age days old" \
+      "The merge gate tests on the backup of $stamp; run adapters/readymap/live_copy.sh" >/dev/null 2>&1 || true
+  fi
+fi
 HERE=$SWAP_GATE_HERE
 avail=$(free -g | awk '/^Mem:/{print $7}'); [ "${avail:-0}" -ge 6 ] || { echo "swap gate: only ${avail} GB of memory free (6 needed): not started"; exit 1; }
 export LOADDB=$TEMPLATE; source "$L/env.sh"
