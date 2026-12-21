@@ -15,6 +15,7 @@ def state(pid):
 class Heavy(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
+        self.old_home = os.environ.get("REINS_HOME")
         os.environ["REINS_HOME"] = self.tmp.name
         from reins import heavy
         self.h = heavy
@@ -22,6 +23,10 @@ class Heavy(unittest.TestCase):
 
     def tearDown(self):
         self.job.kill(); self.job.wait()
+        if self.old_home is None:
+            os.environ.pop("REINS_HOME", None)
+        else:
+            os.environ["REINS_HOME"] = self.old_home
         self.tmp.cleanup()
 
     def test_paused_during_turn_and_resumed_after(self):
