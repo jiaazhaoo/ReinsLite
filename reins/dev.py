@@ -356,6 +356,17 @@ def finish(con, version: str, skip_tier: str | None = None, why: str | None = No
     if r.returncode:
         raise ReinsError(f"merging {target} into {row['branch']} conflicts; resolve in {wt}, commit, finish again")
     gate_cmd = cfg.get("dev", {}).get("gate")
+    pre = (cfg.get("dev") or {}).get("precheck")
+    if pre:
+        # fast local checks first, outside the machine's gate turn (2026-12-21: a unit test that fails in 1 min had
+        # waited 30 min in the gate queue); the gate is told they passed and skips them
+        t0 = time.time()
+        p = subprocess.run(pre, shell=True, cwd=str(wt), env={**os.environ, "REINS_VERSION": version})
+        if p.returncode:
+            modules.note(con, version, "gate_red", f"precheck: exit {p.returncode}")
+            raise ReinsError(f"precheck failed (exit {p.returncode}) in {time.time() - t0:.0f} s; not queued for the gate")
+        modules.note(con, version, "finish", f"precheck passed in {time.time() - t0:.0f} s")
+        os.environ["REINS_PRECHECK_PASSED"] = "1"
     up = cfg.get("dev", {}).get("upstream") or {}
     base = git(repo, "merge-base", target, row["branch"])
     changed = git(repo, "diff", "--name-only", base, row["branch"]).splitlines()

@@ -96,6 +96,26 @@ class Enforce(unittest.TestCase):
         out = dev.finish(self.con, r["version"], skip_tier="upstream", why="GPU busy; no step command changed")
         self.assertIn("skipped", out["evidence"])
 
+    def test_precheck_runs_before_the_gate_and_a_red_one_never_queues(self):
+        toml = self.repo / "reins.toml"
+        toml.write_text(toml.read_text().replace('gate = "true"\nrelease_prefix',
+                        'gate = "test \\"$REINS_PRECHECK_PASSED\\" = 1"\nprecheck = "exit 3"\nrelease_prefix'))
+        git(self.repo, "commit", "-qam", "precheck")
+        r = dev.start(self.con, self.repo, "georef", "p", "a georef change")
+        wt = Path(r["worktree"]); (wt / "georef" / "a.py").write_text("x=3\n")
+        git(wt, "commit", "-qam", "georef change")
+        from reins import heavy
+        with self.assertRaises(ReinsError) as e:
+            dev.finish(self.con, r["version"])
+        self.assertIn("precheck failed (exit 3)", str(e.exception))
+        self.assertFalse((heavy.home() / "gate.lock").exists())   # never waited for a gate turn
+        toml.write_text(toml.read_text().replace('precheck = "exit 3"', 'precheck = "true"'))
+        git(self.repo, "commit", "-qam", "precheck green")
+        os.environ.pop("REINS_PRECHECK_PASSED", None)
+        out = dev.finish(self.con, r["version"])                  # the gate sees the precheck passed
+        self.assertIn("exit 0", out["evidence"])
+        os.environ.pop("REINS_PRECHECK_PASSED", None)
+
     def test_release_keeps_the_project_prefix(self):
         git(self.repo, "tag", "-a", "qa-20990101-1", "-m", "x")                          # tags made before reins count
         rel = dev.release(self.con, self.repo, "first")

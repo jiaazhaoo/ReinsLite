@@ -31,6 +31,9 @@ history_forbid = ["reins"]
 # the reads the change reaches; database = + the full swap on a fresh copy of the kept test database with the change's
 # SQL applied. Each swap has its own database copy and ports: gates run side by side.
 gate = "bash /env/code/ReinsLite/adapters/readymap/gate.sh \"$PWD\""
+# the fast part of the gate (word check, unit tests, Go vet + tests), run before waiting for the machine's gate turn:
+# a red unit test answers in a minute instead of after a 30-min queue (2026-12-21); the gate then skips these
+precheck = "GATE_FAST_ONLY=1 bash /env/code/ReinsLite/adapters/readymap/gate.sh \"$PWD\""
 
 [run]
 work_dirs = ["/data/lab/projects/qa-cloud/runs/{batch}"]

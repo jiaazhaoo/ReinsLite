@@ -44,6 +44,9 @@ rm -f /tmp/gate-tier-$$.json
 [ "$TIER" -ge 1 ] || TIER=1
 [ -f qa/deploy/change_tier.py ] && python3 qa/deploy/change_tier.py --base main --ref HEAD | sed 's/^/gate: /'
 echo "gate: tier $TIER"
+if [ "${REINS_PRECHECK_PASSED:-}" = 1 ] && [ -z "${GATE_FAST_ONLY:-}" ]; then
+  step "word check, unit tests and Go tests passed in the precheck"
+else
 python3 -m unittest discover -s qa/tests -q 2>&1 | tail -3; [ "${PIPESTATUS[0]}" = 0 ] || { echo "gate: unit tests failed"; exit 1; }
 python3 -m pytest -q qa/review/tests 2>&1 | tail -2; [ "${PIPESTATUS[0]}" = 0 ] || { echo "gate: review tests failed"; exit 1; }
 if [ -d qa/inbox/tests ]; then python3 -m pytest -q qa/inbox/tests 2>&1 | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || { echo "gate: inbox tests failed"; exit 1; }; fi
@@ -52,6 +55,8 @@ if [ "$TIER" -ge 2 ] && [ -d qa/go ]; then
   (cd qa/go && go vet ./... && go test ./... > /tmp/gate-go-$$.txt 2>&1) || { grep -v "^ok\|no test files" /tmp/gate-go-$$.txt | head -20; rm -f /tmp/gate-go-$$.txt; echo "gate: Go tests failed"; exit 1; }
   rm -f /tmp/gate-go-$$.txt; step "Go vet + tests passed"
 fi
+fi
+[ -n "${GATE_FAST_ONLY:-}" ] && { step "precheck passed"; exit 0; }
 case $TIER in
   1)
     PAGES=$(for f in $FILES; do case $f in qa/review/*.html|qa/gate/static/*) echo "$f";; esac; done | tr '\n' ' ')
