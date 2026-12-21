@@ -26,6 +26,7 @@ import json
 import re
 import os
 import time
+import contextlib
 import subprocess
 import tempfile
 from pathlib import Path
@@ -273,7 +274,8 @@ def _gate_claim(con, version: str, rule: dict, wait_h: float) -> int:
 
 
 def _run_gate(con, version: str, wt: Path, gate_cmd: str, skip_tier: str | None, why: str | None,
-              module: str | None = None, bench: str | None = None, need: dict | None = None) -> str:
+              module: str | None = None, bench: str | None = None, need: dict | None = None,
+              turn: bool = False) -> str:
     """Run one gate command in the candidate's worktree; record its JSON result; raise when it is red. A gate that
     declares mem_gb / gpu_gb (need) runs under a resource claim, so the broker grants no batch the GPU on top of it
     and the watchdog never has to kill it (#88: the plan_crop gate was killed at 94% GPU)."""
@@ -284,7 +286,7 @@ def _run_gate(con, version: str, wt: Path, gate_cmd: str, skip_tier: str | None,
                 "mem_gb": float(need.get("mem_gb") or 0.0), "gpu_gb": float(need.get("gpu_gb") or 0.0)}
         cid = _gate_claim(con, version, rule, float(need.get("wait_h") or 3.0))
         try:
-            return _run_gate(con, version, wt, gate_cmd, skip_tier, why, module, bench)
+            return _run_gate(con, version, wt, gate_cmd, skip_tier, why, module, bench, turn=turn)
         finally:
             resources.release(con, cid, "gate ended")
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, prefix="reins-gate-") as tf:
@@ -303,7 +305,9 @@ def _run_gate(con, version: str, wt: Path, gate_cmd: str, skip_tier: str | None,
             raise ReinsError("--skip-tier needs --why (recorded)")
         env["REINS_GATE_SKIP"] = skip_tier
     from . import heavy
-    with heavy.turn(f"{version} ({module or 'gate'})"):    # one gate at a time on this machine; heavy jobs pause
+    # [dev] machine_turn = true: the gate loads the whole machine (a database copy, speed measured here): one at a
+    # time, heavy jobs paused. Other gates (unit tests) run at once and never wait behind it.
+    with (heavy.turn(f"{version} ({module or 'gate'})") if turn else contextlib.nullcontext()):
         g = subprocess.run(gate_cmd, shell=True, cwd=str(wt), env=env)
     label = f"{module} gate" if module else "gate"
     if g.returncode:
@@ -356,6 +360,7 @@ def finish(con, version: str, skip_tier: str | None = None, why: str | None = No
     if r.returncode:
         raise ReinsError(f"merging {target} into {row['branch']} conflicts; resolve in {wt}, commit, finish again")
     gate_cmd = cfg.get("dev", {}).get("gate")
+    turn = bool((cfg.get("dev") or {}).get("machine_turn"))
     pre = (cfg.get("dev") or {}).get("precheck")
     if pre:
         # fast local checks first, outside the machine's gate turn (2026-12-21: a unit test that fails in 1 min had
@@ -376,14 +381,14 @@ def finish(con, version: str, skip_tier: str | None = None, why: str | None = No
         # [dev.lines.<NAME>] gate) is its gate; none set = the project gate
         lg = ((cfg.get("dev") or {}).get("lines") or {}).get(line, {}).get("gate") or (cfg.get("dev") or {}).get("line_gate")
         modules.note(con, version, "finish", f"line {line}: changed {len(changed)} files; gate {lg or gate_cmd}")
-        evidence = _run_gate(con, version, wt, lg or gate_cmd, skip_tier, why) if (lg or gate_cmd) else "no gate configured"
+        evidence = _run_gate(con, version, wt, lg or gate_cmd, skip_tier, why, turn=turn) if (lg or gate_cmd) else "no gate configured"
         evidence = f"line {line}: " + evidence
     elif gated:
         # module gates (2026-10-19): each module whose files changed is scored on its own benchmark by its own gate;
         # the module's gate is responsible for its downstream (re-run only the cases whose outputs changed). The
         # end-to-end [dev].gate / upstream pipeline tier is then not forced: it belongs to a release, not every change.
         modules.note(con, version, "finish", f"changed {len(changed)} files; module gates {', '.join(m for m, _ in gated)}")
-        parts = [_run_gate(con, version, wt, g["cmd"], skip_tier, why, module=m, bench=g.get("benchmark"), need=g)
+        parts = [_run_gate(con, version, wt, g["cmd"], skip_tier, why, module=m, bench=g.get("benchmark"), need=g, turn=turn)
                  for m, g in gated]
         evidence = "; ".join(parts)
     else:
@@ -397,7 +402,7 @@ def finish(con, version: str, skip_tier: str | None = None, why: str | None = No
         modules.note(con, version, "finish", f"changed {len(changed)} files; upstream {up_hit[:6] or 'none'}; gate {gate_cmd}")
         if gate_cmd:
             need = up if gate_cmd == up.get("gate") else (cfg.get("dev") or {})   # [dev.upstream] / [dev] mem_gb, gpu_gb
-            evidence = _run_gate(con, version, wt, gate_cmd, skip_tier, why, need=need)
+            evidence = _run_gate(con, version, wt, gate_cmd, skip_tier, why, need=need, turn=turn)
         else:
             evidence = "no gate configured in reins.toml [dev].gate"
     if (cfg.get("dev") or {}).get("merge_message") == "short":
