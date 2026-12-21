@@ -37,5 +37,16 @@ class ProcessPattern(unittest.TestCase):
             self.assertIsNone(guard.unanchored_process_pattern(c), c)
 
 
+class WaitLoopDeadline(unittest.TestCase):
+    def test_refused_without_timeout(self):
+        for c in ['until [ -f done ]; do sleep 10; done', 'while ! pg_isready; do sleep 5; done; echo ok']:
+            self.assertIsNotNone(guard.wait_loop_without_deadline(c), c)
+
+    def test_allowed(self):
+        for c in ["timeout 600 bash -c 'until [ -f done ]; do sleep 10; done' || echo late",
+                  'for f in a b; do echo $f; done', 'sleep 2', 'while read l; do echo $l; done < f']:
+            self.assertIsNone(guard.wait_loop_without_deadline(c), c)
+
+
 if __name__ == "__main__":
     unittest.main()

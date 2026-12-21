@@ -410,12 +410,26 @@ def unanchored_process_pattern(cmd: str) -> str | None:
     return None
 
 
+def wait_loop_without_deadline(cmd: str) -> str | None:
+    """A shell wait loop (while/until ... sleep) run with no deadline. Such a loop waited 1h40m in silence on
+    2026-12-21 (its condition could never become true) and nobody was told. Run it under `timeout`, so it ends
+    and says so: timeout 1800 bash -c 'until CHECK; do sleep 10; done' || echo 'not done in 30 min: ...'."""
+    from reins.sessions import segments
+    segs = [s["argv"] for s in segments(cmd)]
+    loops = any(a and a[0] in ("while", "until") for a in segs)
+    sleeps = any(a and (a[0] == "sleep" or a[:2] == ["do", "sleep"]) for a in segs)
+    if loops and sleeps:
+        return ("a wait loop needs a deadline: run it as timeout SECONDS bash -c 'until CHECK; do sleep N; done' "
+                "|| echo 'not done in time: <what to check>' -- a loop with no end waited 1h40m unnoticed on 2026-12-21")
+    return None
+
+
 def check_bash(cmd: str) -> str | None:
     from reins.sessions import detached_pipeline        # by the programs executed, not words in the command
     pg = temp_db_outside_data(cmd)
     if pg:
         return pg
-    pp = unanchored_process_pattern(cmd)
+    pp = unanchored_process_pattern(cmd) or wait_loop_without_deadline(cmd)
     if pp:
         return pp
     prog = runs_pipeline_directly(cmd)
