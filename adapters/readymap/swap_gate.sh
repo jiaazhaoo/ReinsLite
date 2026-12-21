@@ -27,6 +27,14 @@ if [ -z "${SWAP_GATE_SELF:-}" ]; then
 fi
 trap 'rm -f "$SWAP_GATE_SELF"' EXIT
 CAND=${1:?candidate worktree}
+# one swap gate at a time on this machine: each copies the live database (~50 GB) and doubles its cases; three at once
+# wrote ~700 MB/s, kept every program waiting on the disk 60% of the time and took / down to 61 GB free (2026-12-21,
+# user: 我电脑现在贼卡). A second gate waits here for the first, said in its output; the lock goes with the process.
+exec 9>"${SWAP_GATE_LOCK:-/var/tmp/readymap-swap-gate.lock}"
+if ! flock -n 9; then
+  echo "swap gate: another swap gate is running on this machine: waiting for it (one at a time)"
+  w0=$(date +%s); flock 9; echo "swap gate: the other gate ended: starting after $(( $(date +%s) - w0 )) s"
+fi
 L=${READYMAP_SLOT:-/data/tmp/readymap/load400k-slot3}
 T0=$(date +%s); took() { local n=$(date +%s); echo "swap gate: $1 in $(( n - T0 )) s"; T0=$n; }   # where the time goes
 MAIN_REPO=${READYMAP_REPO:-/env/code/readymap}
