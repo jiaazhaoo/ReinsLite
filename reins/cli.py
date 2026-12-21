@@ -250,6 +250,8 @@ def build_parser() -> argparse.ArgumentParser:
         dest="sub", required=True)
     x = h.add_parser("add", help="register a running job by pid: it pauses during every gate"); x.add_argument("pid", type=int)
     x.add_argument("--why", required=True)
+    x = h.add_parser("run", help="start a job detached (SIGHUP ignored) and register it"); x.add_argument("--why", required=True)
+    x.add_argument("--log", required=True); x.add_argument("command", nargs=argparse.REMAINDER)
     h.add_parser("list"); h.add_parser("resume", help="resume jobs a gate left paused")
     x = sub.add_parser("resources", help="machine budget and the live resource claims of every batch")
     x.add_argument("--json", action="store_true")
@@ -539,6 +541,9 @@ def main(argv: list[str] | None = None) -> int:
             from . import heavy
             if args.sub == "add":
                 print(json.dumps(heavy.add(args.pid, args.why)))
+            elif args.sub == "run":
+                cmd = args.command[1:] if args.command[:1] == ["--"] else args.command
+                print(json.dumps(heavy.run(cmd, args.why, args.log)))
             elif args.sub == "list":
                 for r in heavy.jobs():
                     print(f"{r['pid']}\tpgid {r['pgid']}\t{r['at']}\t{r['why']}")
