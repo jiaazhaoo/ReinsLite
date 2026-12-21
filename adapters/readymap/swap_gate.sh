@@ -151,8 +151,10 @@ a=\$1; p=\$2; pf=$H/review-\$p.pid
 [ -s \$pf ] && kill \$(cat \$pf) 2>/dev/null && sleep 2; rm -f \$pf
 [ \$a = stop ] && exit 0
 r=\$(readlink -f $H/app)
+# no OS key (OS_KEY_FILE too: without it the server reads the office key file and fetched real OS map tiles over the
+# internet, 100-360 ms each, which held the browser's connections and slowed the leader filter test; 2026-12-21)
 QA_GEOS_LIB=/usr/lib/x86_64-linux-gnu/libgeos_c.so.1 QA_STORE=pg QA_SQL_DSN="$LDSN" BASEMAP_DSN="$LDSN" MALLOC_ARENA_MAX=2 \
-  OS_WINDOW_API_URL= OS_API_KEY= GOMEMLIMIT=2GiB CASE_PREFIX= TILE_DIR=$L/tiles \
+  OS_WINDOW_API_URL= OS_API_KEY= OS_KEY_FILE=/dev/null GOMEMLIMIT=2GiB CASE_PREFIX= TILE_DIR=$L/tiles \
   setsid \$r/bin/review -listen 127.0.0.1:\$p -eval $H/view-\$p -review-dir $H/review -db $H/review/review.db -case \
   -geos /usr/lib/x86_64-linux-gnu/libgeos_c.so.1 \${SWAP_GATE_INDEX:+-index \$SWAP_GATE_INDEX} > $H/review-\$p.log 2>&1 < /dev/null & echo \$! > \$pf
 CTL
