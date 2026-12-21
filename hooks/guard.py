@@ -372,11 +372,52 @@ def temp_db_outside_data(cmd: str) -> str | None:
     return None
 
 
+PATTERN_PROCS = {"pgrep", "pkill"}
+VALUE_OPTS = set("gGPstuUF")       # pgrep/pkill options followed by a value
+
+
+def unanchored_process_pattern(cmd: str) -> str | None:
+    """pgrep/pkill -f PATTERN where PATTERN is not anchored to a program (^prog...). -f matches the whole command
+    line, so the pattern also matches the calling shell (whose text holds it) and every other session's shell or
+    copy of the same program: a waiter loop never ends, a kill stops your own or another session's work
+    (2026-10-22, 11-20, 12-07, twice on 12-21). Without -f only the program name is matched: allowed."""
+    from reins.sessions import segments
+    for seg in segments(cmd):
+        argv = seg["argv"]
+        for i, tok in enumerate(argv):
+            name = Path(tok.lstrip("`$(")).name
+            if name not in PATTERN_PROCS:
+                continue
+            full, pattern, j = False, None, i + 1
+            while j < len(argv):
+                a = argv[j]
+                if a.startswith("-") and not a.startswith("--") and len(a) > 1 and not a[1:].isdigit():
+                    if "f" in a[1:]:
+                        full = True
+                    if a[-1] in VALUE_OPTS:
+                        j += 1                         # an option that takes a value (-u USER, -P PPID, -F FILE)
+                elif a == "--full":
+                    full = True
+                elif not a.startswith("-"):
+                    pattern = a.strip("`)")
+                    break
+                j += 1
+            if full and pattern is not None and not pattern.startswith("^"):
+                return (f"{name} -f {pattern!r} matches whole command lines: your own shell and other sessions' "
+                        f"shells holding that text match too (a waiter that never ends, a kill that stops someone "
+                        f"else's work). Anchor it to the program (-f '^python3 -m tool ...'), or use a pid you "
+                        f"captured at launch, or wait on the thing itself (a lock, a status, a file)")
+    return None
+
+
 def check_bash(cmd: str) -> str | None:
     from reins.sessions import detached_pipeline        # by the programs executed, not words in the command
     pg = temp_db_outside_data(cmd)
     if pg:
         return pg
+    pp = unanchored_process_pattern(cmd)
+    if pp:
+        return pp
     prog = runs_pipeline_directly(cmd)
     if prog:
         return (f"{prog} is a pipeline program: it runs only through reins, which registers the batch, its cost and "
