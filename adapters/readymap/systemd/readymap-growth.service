@@ -1,0 +1,8 @@
+[Unit]
+Description=ReadyMap growth test at night: the live release with every case doubled, page reads compared; alarms only (adapters/readymap/growth_test.sh)
+
+[Service]
+Type=oneshot
+TimeoutStartSec=3h
+Environment=PATH=%h/.local/bin:%h/bin:%h/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin
+ExecStart=/bin/bash /env/code/ReinsLite/adapters/readymap/growth_test.sh
