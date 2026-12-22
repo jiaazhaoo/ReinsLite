@@ -32,6 +32,14 @@ for round in 1 2 3; do                      # main may move while a round runs: 
   if [ -f "$STATE/red-$SHA" ]; then say "the release of main $SHA failed before: waiting for the next merge"; exit 0; fi
   IN=$(git -C "$REPO" log --oneline --merges --first-parent "$LIVE..$SHA" | sed 's/^[0-9a-f]* //; s/^Merge //' | cut -c1-90)
   say "main $SHA is ahead of live $LIVE: release. In it:"; printf '%s\n' "$IN" | sed 's/^/  /'
+  # live may have changed since the merge gate: the SQL files once more on live's objects as they are now (about 10 s), so
+  # a release never stops half way through its files
+  shape=$(bash "$HERE/live_shape.sh" "$REPO" "$SHA" 2>&1); rc=$?; printf '%s\n' "$shape"
+  if [ $rc = 1 ]; then
+    touch "$STATE/red-$SHA"
+    tell action "ReadyMap: $SHA not released, its SQL does not apply on live (nothing changed)" "$(printf '%s\n' "$shape" | tail -8)"
+    say "not released: $SHA's SQL does not apply on live's objects; nothing changed"; exit 1
+  fi
   out=$(cd "$REPO/qa" && bash deploy/release.sh "$SHA" 2>&1); rc=$?
   printf '%s\n' "$out" > "$STATE/release-$SHA.log"
   if [ $rc != 0 ]; then
