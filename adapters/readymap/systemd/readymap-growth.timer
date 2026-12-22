@@ -1,0 +1,9 @@
+[Unit]
+Description=ReadyMap growth test, nightly
+
+[Timer]
+OnCalendar=*-*-* 03:30
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target
