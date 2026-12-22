@@ -49,9 +49,21 @@ echo "gate: tier $TIER"
 if [ "${REINS_PRECHECK_PASSED:-}" = 1 ] && [ -z "${GATE_FAST_ONLY:-}" ]; then
   step "word check, unit tests and Go tests passed in the precheck"
 else
-python3 -m unittest discover -s qa/tests -q 2>&1 | tail -3; [ "${PIPESTATUS[0]}" = 0 ] || { echo "gate: unit tests failed"; exit 1; }
-python3 -m pytest -q qa/review/tests 2>&1 | tail -2; [ "${PIPESTATUS[0]}" = 0 ] || { echo "gate: review tests failed"; exit 1; }
-if [ -d qa/inbox/tests ]; then python3 -m pytest -q qa/inbox/tests 2>&1 | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || { echo "gate: inbox tests failed"; exit 1; }; fi
+# a test that fails is named, and its whole output kept (2026-12-22: one failure showed only "failures=1", passed on every
+# later run, and could not be traced)
+KEEP=${REINS_HOME:-/data/system/reins}/logs/readymap-gate-tests; mkdir -p "$KEEP" 2>/dev/null || KEEP=/tmp
+tests() {   # tests NAME LINES CMD...: the command's last LINES; failing: which tests, and where the output is
+  local name=$1 n=$2 out rc; shift 2; out=$(mktemp)
+  "$@" > "$out" 2>&1; rc=$?; tail -"$n" "$out"
+  if [ $rc != 0 ]; then
+    local kept="$KEEP/$(date +%Y%m%dT%H%M%S)-$name.log"; cp "$out" "$kept"
+    grep -E "^(FAIL|ERROR|FAILED)[: ]" "$out" | head -10; echo "gate: $name tests failed; whole output: $kept"
+  fi
+  rm -f "$out"; return $rc
+}
+tests unit 3 python3 -m unittest discover -s qa/tests -q || exit 1
+tests review 2 python3 -m pytest -q qa/review/tests || exit 1
+if [ -d qa/inbox/tests ]; then tests inbox 1 python3 -m pytest -q qa/inbox/tests || exit 1; fi
 step "unit tests passed"
 if [ "$TIER" -ge 2 ] && [ -d qa/go ]; then
   (cd qa/go && go vet ./... && go test ./... > /tmp/gate-go-$$.txt 2>&1) || { grep -v "^ok\|no test files" /tmp/gate-go-$$.txt | head -20; rm -f /tmp/gate-go-$$.txt; echo "gate: Go tests failed"; exit 1; }
