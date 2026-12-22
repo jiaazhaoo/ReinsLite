@@ -73,6 +73,15 @@ forward() {   # forward SQL files (no undo / rollback / unswitch), oldest first 
   if [ -z "$mark" ] || ! git -C "$MAIN_REPO" cat-file -e "$mark^{commit}" 2>/dev/null; then
     psql "$LDSN" -XAtq -c "INSERT INTO public.gate_template (main_sha, why) VALUES ('$BASE_FULL', 'first mark: the kept database taken as main')" || exit 1
   elif [ "$mark" != "$BASE_FULL" ]; then
+    # review_views.sql first when main changed it: a live tier-3 release applies it (idempotent) before anything reads
+    # it, and a new file may read what it adds (2026-12-22: verdict_label, every tier-3 gate failed until applied by hand)
+    if [ -n "$(git -C "$MAIN_REPO" diff --name-only "$mark" "$BASE_FULL" -- qa/deploy/review_views.sql)" ]; then
+      git -C "$MAIN_REPO" show "main:qa/deploy/review_views.sql" | psql "$LDSN" -X -q -v ON_ERROR_STOP=1 > /tmp/swapgate-rv-$$.txt 2>&1 || {
+        echo "swap gate: main's qa/deploy/review_views.sql does not apply on the kept test database $TEMPLATE:"; tail -5 /tmp/swapgate-rv-$$.txt
+        rm -f /tmp/swapgate-rv-$$.txt; exit 1; }
+      rm -f /tmp/swapgate-rv-$$.txt
+      echo "swap gate: main's qa/deploy/review_views.sql applied to the kept test database (changed since its mark)"
+    fi
     for f in $(forward "$MAIN_REPO" "$mark..$BASE_FULL"); do
       git -C "$MAIN_REPO" cat-file -e "main:$f" 2>/dev/null || continue
       # a file already rolled on (a run that stopped at a later file) is not run twice: not every file can be
