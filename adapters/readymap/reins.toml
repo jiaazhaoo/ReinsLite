@@ -37,8 +37,8 @@ gate = "bash /env/code/ReinsLite/adapters/readymap/gate.sh \"$PWD\""
 machine_turn = true
 # after a merge the release train (2026-12-22, user: 排到直接上线): the full test once on main, then the release by
 # itself; it runs detached, `systemctl --user start readymap-train` does the same (the hourly timer takes up the rest)
-# on once deploy/release.sh applies the SQL files itself (readymap qa_deploy-release_sql-20261222-1):
-# after_merge = "systemctl --user start --no-block readymap-train.service"
+# deploy/release.sh applies the SQL files itself since readymap 94ab48c (qa_deploy-release_sql-20261222-1)
+after_merge = "systemctl --user start --no-block readymap-train.service"
 precheck = "GATE_FAST_ONLY=1 bash /env/code/ReinsLite/adapters/readymap/gate.sh \"$PWD\""
 
 [run]
