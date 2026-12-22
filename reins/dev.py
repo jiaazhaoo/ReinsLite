@@ -32,7 +32,7 @@ import tempfile
 from pathlib import Path
 
 from . import gate as gatemod, leases, modules
-from .store import ReinsError, now, session, today, tx
+from .store import ReinsError, home, now, session, today, tx
 
 IDENT = ["-c", "user.name=reins", "-c", "user.email=reins@local"]
 
@@ -437,6 +437,18 @@ def finish(con, version: str, skip_tier: str | None = None, why: str | None = No
     pushed = sync(con, repo, cfg)                                  # [dev] push = "origin": publish the merge
     if pushed.get("remote"):
         evidence += f"; pushed to {pushed['remote']}" if pushed["ok"] else f"; push to {pushed['remote']} FAILED: {pushed['error']}"
+    am = (cfg.get("dev") or {}).get("after_merge")
+    if am and not line and pushed.get("ok", True):
+        # [dev] after_merge = "CMD" (2026-12-22, ReadyMap's release train: the full test once on main, then the release):
+        # started detached in the repo, never waited for; it outlives this command and ignores the hang-up of its shell
+        import signal
+        log = home() / "after_merge.log"
+        with open(log, "a") as fh:
+            fh.write(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')} {version} merged: {am}\n"); fh.flush()
+            subprocess.Popen(am, shell=True, cwd=str(repo), stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                             start_new_session=True, preexec_fn=lambda: signal.signal(signal.SIGHUP, signal.SIG_IGN),
+                             env={**os.environ, "REINS_VERSION": version})
+        evidence += f"; after merge: {am.split()[0]} started (log {log})"
     from . import artifacts
     head = git(wt, "rev-parse", "--short", "HEAD")
     # prompt / model versions as this candidate has them; a maintenance line keeps an older tree, which the project's

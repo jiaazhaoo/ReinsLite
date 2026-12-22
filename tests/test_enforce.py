@@ -116,6 +116,23 @@ class Enforce(unittest.TestCase):
         self.assertIn("exit 0", out["evidence"])
         os.environ.pop("REINS_PRECHECK_PASSED", None)
 
+    def test_after_merge_starts_detached(self):
+        toml = self.repo / "reins.toml"
+        mark = self.tmp / "after_merge.mark"
+        toml.write_text(toml.read_text().replace('gate = "true"\n', f'gate = "true"\nafter_merge = "echo $REINS_VERSION > {mark}"\n'))
+        git(self.repo, "commit", "-qam", "after merge")
+        r = dev.start(self.con, self.repo, "georef", "m", "a georef change")
+        wt = Path(r["worktree"]); (wt / "georef" / "a.py").write_text("x=4\n")
+        git(wt, "commit", "-qam", "georef change")
+        out = dev.finish(self.con, r["version"])
+        self.assertIn("after merge: echo started", out["evidence"])
+        import time
+        for _ in range(50):
+            if mark.exists() and mark.read_text().strip():
+                break
+            time.sleep(0.1)
+        self.assertEqual(mark.read_text().strip(), r["version"])
+
     def test_release_keeps_the_project_prefix(self):
         git(self.repo, "tag", "-a", "qa-20990101-1", "-m", "x")                          # tags made before reins count
         rel = dev.release(self.con, self.repo, "first")

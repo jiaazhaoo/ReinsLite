@@ -1,0 +1,10 @@
+[Unit]
+Description=ReadyMap release train, hourly (a merge starts it at once; this takes up a release the busy hours held back)
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=120
+Persistent=true
+
+[Install]
+WantedBy=timers.target
