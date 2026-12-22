@@ -4,4 +4,6 @@ Description=ReadyMap release train: when main is ahead of live, the full test on
 [Service]
 Type=oneshot
 TimeoutStartSec=4h
+# the gate and release.sh need what a shell has: miniconda python (psycopg), ~/.local/bin aws, node
+Environment=PATH=%h/.local/bin:%h/bin:%h/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin
 ExecStart=/bin/bash /env/code/ReinsLite/adapters/readymap/release_train.sh
