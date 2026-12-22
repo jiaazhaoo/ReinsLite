@@ -29,6 +29,9 @@ trap 'rm -f "$GATE_SH_SELF"' EXIT
 CAND=${1:?candidate worktree}
 HERE=$GATE_SH_HERE
 cd "$CAND" || exit 1
+# the case doubling (12 of 30 min) is the release train's, once on main for every change since live (release_train.sh,
+# 2026-12-22): each change's gate measures the pages against their budgets without it
+export PAGES_SCALE=${PAGES_SCALE:-0}
 t0=$(date +%s)
 step() { echo "gate: $1 ($(( $(date +%s) - t0 )) s)"; }
 python3 /env/code/standards/vocab/check.py diff || exit 1

@@ -1,0 +1,7 @@
+[Unit]
+Description=ReadyMap release train: when main is ahead of live, the full test once on main, then the release (adapters/readymap/release_train.sh)
+
+[Service]
+Type=oneshot
+TimeoutStartSec=4h
+ExecStart=/bin/bash /env/code/ReinsLite/adapters/readymap/release_train.sh
