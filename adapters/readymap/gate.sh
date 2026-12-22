@@ -73,6 +73,10 @@ case $TIER in
     step "swap passed" ;;
   *)
     SQL=$(bash "$HERE/new_sql.sh" . main..HEAD | tr '\n' ' ') || { echo "gate: the new SQL files could not be listed"; exit 1; }
+    if [ -n "${SQL// }" ]; then      # the files meet live's own objects first (about 10 s; 2026-12-22: two releases stopped there)
+      bash "$HERE/live_shape.sh" . HEAD; [ $? != 1 ] || { echo "gate: the new SQL does not apply on live's objects"; exit 1; }
+      step "live's objects checked"
+    fi
     SWAP_GATE_SQL="$SQL" SWAP_GATE_READS= bash "$HERE/swap_gate.sh" "$CAND" || exit 1
     step "full swap passed${SQL:+ with $SQL}" ;;
 esac
