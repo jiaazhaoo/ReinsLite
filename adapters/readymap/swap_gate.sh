@@ -61,7 +61,7 @@ CS="qa/deploy/case_state_live_20261211.sh qa/deploy/case_state_now_20261211.sql 
 BASE=$(git -C "$MAIN_REPO" rev-parse --short main); BASE_FULL=$(git -C "$MAIN_REPO" rev-parse main)
 NEWR=$(git -C "$CAND" rev-parse --short HEAD); [ "$BASE" != "$NEWR" ] || NEWR="$NEWR-c"
 forward() {   # forward SQL files (no undo / rollback / unswitch), oldest first by the commit that added them
-  git -C "$1" log --reverse --diff-filter=A --format= --name-only "$2" -- 'qa/deploy/*.sql' | grep -vE 'undo|rollback|unswitch' | awk 'NF && !s[$0]++'
+  bash "$HERE/new_sql.sh" "$1" "$2"
 }
 # the kept database follows main, then this run's copy is made: both under the slot's lock (seconds)
 (
@@ -208,7 +208,7 @@ admin "$BASE" swap -home "$H" > "$H/boot.json" 2>&1
 [ "$(cat "$H/review.active")" = $P2 ] || { echo "swap gate: main itself did not swap up:"; head -c 400 "$H/boot.json"; echo; tail -5 "$H/review-$P2.log"; exit 1; }
 # tier 3: the candidate's own SQL on the copy, while main's server runs on it (the order of a live release)
 for f in ${SWAP_GATE_SQL:-}; do
-  [ -f "$CAND/$f" ] || continue
+  [ -f "$CAND/$f" ] || { echo "swap gate: $f is listed as new SQL and is not in the candidate: not tested, so not passed"; exit 1; }
   # as main's files above: a file that cannot run in one transaction (CONCURRENTLY, VACUUM, its own COMMIT) runs as live runs it
   one=-1; grep -qiE '^[[:space:]]*(COMMIT[[:space:]]*;|VACUUM)|CONCURRENTLY' "$CAND/$f" && one=
   psql "$LDSN" -X -q $one -v ON_ERROR_STOP=1 -f "$CAND/$f" > "$H/sql.txt" 2>&1 || { echo "swap gate: $f does not apply on the test database:"; tail -8 "$H/sql.txt"; exit 1; }

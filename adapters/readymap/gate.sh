@@ -73,7 +73,7 @@ case $TIER in
     bash "$HERE/swap_gate.sh" "$CAND" || exit 1
     step "swap passed" ;;
   *)
-    SQL=$(git log --reverse --diff-filter=A --format= --name-only main..HEAD -- 'qa/deploy/*.sql' | grep -vE 'undo|rollback|unswitch' | awk 'NF && !s[$0]++' | tr '\n' ' ')
+    SQL=$(bash "$HERE/new_sql.sh" . main..HEAD | tr '\n' ' ') || { echo "gate: the new SQL files could not be listed"; exit 1; }
     SWAP_GATE_SQL="$SQL" SWAP_GATE_READS= bash "$HERE/swap_gate.sh" "$CAND" || exit 1
     step "full swap passed${SQL:+ with $SQL}" ;;
 esac
