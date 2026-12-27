@@ -31,6 +31,7 @@ L=${READYMAP_SLOT:-/data/tmp/readymap/load400k-slot3}
 T0=$(date +%s); took() { local n=$(date +%s); echo "swap gate: $1 in $(( n - T0 )) s"; T0=$n; }   # where the time goes
 MAIN_REPO=${READYMAP_REPO:-/env/code/readymap}
 [ -d "$L" ] && [ -f "$L/env.sh" ] || { echo "swap gate: no test slot at $L: skipped"; exit 0; }
+bash "$SWAP_GATE_HERE/test_pg.sh" "$L" || { echo "swap gate: FAILED: the test database is down"; exit 1; }
 # the kept database: the weekly copy of live data when it is in (live_copy.sh, readymap_live_tpl) and the disk has room
 # for a copy of it, else the synthetic 40k; said in the gate's output either way
 export LOADDB=postgres; source "$L/env.sh"

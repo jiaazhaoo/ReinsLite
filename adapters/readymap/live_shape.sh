@@ -17,6 +17,7 @@ L=${READYMAP_SLOT:-/data/tmp/readymap/load400k-slot3}
 WEB=${READYMAP_WEB_SSH:-rmsi-web} DB=${READYMAP_DB_SSH:-rmsi-db}
 say() { echo "live shape: $*"; }
 W=$(mktemp -d /tmp/live-shape-XXXXXX); N=readymap_shape_$$
+bash "$HERE/test_pg.sh" "$L" || true
 export LOADDB=postgres; source "$L/env.sh"; ADM=$LDSN; T=${LDSN%/*}/$N
 trap 'psql "$ADM" -XAtqc "DROP DATABASE IF EXISTS $N WITH (FORCE)" >/dev/null 2>&1; rm -rf "$W"' EXIT
 live=$(timeout 30 ssh -o BatchMode=yes "$WEB" 'readlink /srv/qa/app' 2>/dev/null); live=$(basename "${live:-}")

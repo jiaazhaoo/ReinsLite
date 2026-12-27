@@ -19,6 +19,7 @@ PROFILE=${READYMAP_BACKUP_PROFILE:-rmsi-mgmt}
 WORK=/var/tmp/readymap-live-copy
 TPL=readymap_live_tpl NEW=readymap_live_new
 export LOADDB=postgres; source "$L/env.sh"; ADM=$LDSN
+bash "$(dirname "$0")/test_pg.sh" "$L" || true      # down: the checks below fail and tell the owner
 say() { echo "live copy: $*"; }
 # a skipped or failed copy is told to the owner (2026-12-21: the 12-20 copy was skipped for lack of disk without a word,
 # and the gate ran a week on the 12-13 copy); the timer runs daily, so a skipped week is taken up the next day
