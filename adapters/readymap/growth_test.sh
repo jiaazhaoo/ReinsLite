@@ -31,6 +31,6 @@ git -C "$REPO" worktree remove --force "$WT" 2>/dev/null; rm -rf "$WT"
 echo "growth: $SHA exit $rc in $(( ($(date +%s) - t0) / 60 )) min (log $LOG)"
 if [ $rc = 0 ]; then touch "$STATE/growth-green-$SHA"; exit 0; fi
 python3 "$HERE/notify.py" readymap-growth warn "ReadyMap $SHA: a page may get slower as the cases grow" \
-  "$(grep -E 'GROWS|OVER|failing|FAIL' "$LOG" | tail -5)
+  "$(grep -E 'GROWS|OVER|failing|FAIL' "$LOG" | tail -5 | grep . || tail -5 "$LOG")
 Nothing was held or rolled back. Log: $LOG" >/dev/null 2>&1 || true
 exit 1

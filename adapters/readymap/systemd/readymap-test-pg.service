@@ -1,0 +1,10 @@
+[Unit]
+Description=ReadyMap gate: the test PostgreSQL (127.0.0.1:55452) started at boot (adapters/readymap/test_pg.sh)
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/bash /env/code/ReinsLite/adapters/readymap/test_pg.sh
+
+[Install]
+WantedBy=default.target
