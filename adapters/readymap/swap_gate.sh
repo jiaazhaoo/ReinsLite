@@ -250,4 +250,10 @@ if [ $ok = 0 ] && [ -f "$CAND/qa/deploy/reviewer_lists_check.py" ]; then
   ok=${PIPESTATUS[0]}
 fi
 if [ $ok = 0 ] && [ -z "${SWAP_GATE_NO_BUDGET:-}" ]; then budget "$active"; ok=$?; fi
+# one more check on this run's copy, after everything else (it may write the copy: the copy is dropped): the command gets
+# --review URL --dsn DSN. Used by crowd_test.sh (200 reviewers at once), never by a merge.
+if [ $ok = 0 ] && [ -n "${SWAP_GATE_AFTER:-}" ]; then
+  $SWAP_GATE_AFTER --review "http://127.0.0.1:$active" --dsn "$LDSN" 2>&1 | sed 's/^/swap gate: after: /'
+  ok=${PIPESTATUS[0]}
+fi
 exit $ok
