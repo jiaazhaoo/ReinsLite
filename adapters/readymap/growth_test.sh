@@ -3,6 +3,8 @@
 # At night (readymap-growth.timer), on the release that is live: the swap on a copy of live data with every case doubled
 # and each page's reads counted before and after (qa/tests/leader/pages.py). Red -> the owner is told; nothing is held
 # or rolled back. A release already tested green is not tested again.
+# Then, on the same copy with its cases doubled, 200 reviewers work at once for 5 minutes (qa/tests/leader/crowd.py of
+# that release): a request that fails or makes people wait over its limit is red too.
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 REINS=$(cd "$HERE/../.." && pwd)
@@ -23,6 +25,9 @@ import os, subprocess, sys
 from reins import heavy
 wt, gate, sha = sys.argv[1:4]
 env = {k: v for k, v in os.environ.items() if k not in ("PAGES_SCALE", "REINS_PRECHECK_PASSED")}   # with the doubling
+crowd = os.path.join(wt, "qa/tests/leader/crowd.py")      # 200 reviewers at once, after the doubling (2026-12-27)
+if os.path.exists(crowd):
+    env["SWAP_GATE_AFTER"] = "python3 " + crowd
 with heavy.turn(f"readymap growth test {sha}"):
     sys.exit(subprocess.run(["bash", gate, wt], cwd=wt, env=env).returncode)
 PY
@@ -30,7 +35,7 @@ rc=$?
 git -C "$REPO" worktree remove --force "$WT" 2>/dev/null; rm -rf "$WT"
 echo "growth: $SHA exit $rc in $(( ($(date +%s) - t0) / 60 )) min (log $LOG)"
 if [ $rc = 0 ]; then touch "$STATE/growth-green-$SHA"; exit 0; fi
-python3 "$HERE/notify.py" readymap-growth warn "ReadyMap $SHA: a page may get slower as the cases grow" \
+python3 "$HERE/notify.py" readymap-growth warn "ReadyMap $SHA: the night test failed (slower as the cases grow, or slow with 200 reviewers)" \
   "$(grep -E 'GROWS|OVER|failing|FAIL' "$LOG" | tail -5 | grep . || tail -5 "$LOG")
 Nothing was held or rolled back. Log: $LOG" >/dev/null 2>&1 || true
 exit 1
