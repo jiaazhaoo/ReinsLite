@@ -3,8 +3,9 @@
 # At night (readymap-growth.timer), on the release that is live: the swap on a copy of live data with every case doubled
 # and each page's reads counted before and after (qa/tests/leader/pages.py). Red -> the owner is told; nothing is held
 # or rolled back. A release already tested green is not tested again.
-# Then, on the same copy with its cases doubled, 200 reviewers work at once for 5 minutes (qa/tests/leader/crowd.py of
-# that release): a request that fails or makes people wait over its limit is red too.
+# Then, on the same copy with its cases doubled (after_checks.sh, each check of that release): the map layer's drawings
+# are compared with the database (qa/tests/leader/db_polygons_check.py) and 200 reviewers work at once for 5 minutes
+# (qa/tests/leader/crowd.py): a difference, a request that fails or one that makes people wait over its limit is red too.
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 REINS=$(cd "$HERE/../.." && pwd)
@@ -25,9 +26,9 @@ import os, subprocess, sys
 from reins import heavy
 wt, gate, sha = sys.argv[1:4]
 env = {k: v for k, v in os.environ.items() if k not in ("PAGES_SCALE", "REINS_PRECHECK_PASSED")}   # with the doubling
-crowd = os.path.join(wt, "qa/tests/leader/crowd.py")      # 200 reviewers at once, after the doubling (2026-12-27)
-if os.path.exists(crowd):
-    env["SWAP_GATE_AFTER"] = "python3 " + crowd
+# after the doubling, on the same copy: the release's own checks, each if it has it (after_checks.sh: the map layer's
+# drawings against the database, then 200 reviewers at once; 2026-12-27/28)
+env["SWAP_GATE_AFTER"] = "bash " + os.path.join(os.path.dirname(os.path.abspath(gate)), "after_checks.sh") + " " + wt
 with heavy.turn(f"readymap growth test {sha}"):
     sys.exit(subprocess.run(["bash", gate, wt], cwd=wt, env=env).returncode)
 PY
