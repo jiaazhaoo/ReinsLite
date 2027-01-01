@@ -253,7 +253,10 @@ mem_gb = 10                # per shard: 9.6 GB RSS at the 2026-11-04 04:53 kill
 # ExtPlan: old release trees | pool1/plan/extplan since 2026-12-07 (until 2026-12-14 only the old path matched: pool1's
 # ExtPlan ran unclaimed and the watchdog killed a claimed AutoRef shard beside it, sheffield-wp3-experiment-20261214-6)
 match = "(s2_extract|pool1/plan/extplan)/yolo_plans\\.py"
-gpu_gb = 4
+# 2 GB since 2027-01-01 (was 4): pool1 starts 4 of these together and 4 x 4 GB did not fit the budget, so the fourth
+# waited until another ended (400 s of a 1,500-case Hart run, 68 minutes of Torbay WP3's). One program's measured peak
+# in the pool1 tree: 1.0-1.6 GB, once 2.31 GB (192 peaks); a claim is the larger of this and the measured peaks x 1.1.
+gpu_gb = 2
 mem_gb = 4
 [resources.outline]
 # ExtPlan's three-model outline (v5 seg + HiSup per plan; pool1 runs up to 4 shards) and AutoRef's prepare
