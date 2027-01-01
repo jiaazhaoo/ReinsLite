@@ -261,7 +261,9 @@ mem_gb = 4
 [resources.outline]
 # ExtPlan's three-model outline (v5 seg + HiSup per plan; pool1 runs up to 4 shards) and AutoRef's prepare
 match = "(s3_trace|pool1/plan/extplan)/select_all\\.py"
-gpu_gb = 3                 # starting point; reins learns the real peak
+# 1.8 GB since 2027-01-01 (was 3, a starting point): one program's measured peak is 1.25-1.52 GB (106 peaks); a claim
+# is the larger of this and the measured peaks x 1.1. At 3 GB a fifth program did not fit the budget.
+gpu_gb = 1.8
 mem_gb = 4
 [resources.pose]
 # north-up + scale models: AutoRef's hints (pose_models hints) and pool1's PlanPose
